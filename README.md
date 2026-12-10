@@ -519,6 +519,11 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
 `ResamplerConstructionError`, add a `_ => ...` arm.
 
 ## Changelog
+- v5.1.1
+  - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
+    (input or output), not always the input.
+  - Document that `process_into_buffer` writes exactly `output_frames_next()` frames
+    and leaves the rest of the output buffer unchanged.
 - v5.1.0
   - Make the sinc interpolators public, to allow reading an in-memory wave at arbitrary
     fractional positions. `SincInterpolator`, `make_interpolator` and the AVX, SSE, NEON and scalar
