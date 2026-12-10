@@ -258,7 +258,11 @@ where
     /// If either has the wrong number of channels, or if the buffer can hold too few frames,
     /// a [ResampleError] is returned.
     /// Both input and output are allowed to be longer than required.
-    /// The number of input samples consumed and the number output samples written
+    /// Only the [output_frames_next](Resampler::output_frames_next) frames starting at
+    /// `output_offset` are written, and any output frames beyond those are left unchanged.
+    /// Use [output_frames_next](Resampler::output_frames_next) to size the output buffer
+    /// for the next call.
+    /// The number of input frames consumed and the number of output frames written
     /// per channel is returned in a tuple, `(input_frames, output_frames)`.
     fn process_into_buffer(
         &mut self,
