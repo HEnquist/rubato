@@ -519,6 +519,10 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
 `ResamplerConstructionError`, add a `_ => ...` arm.
 
 ## Changelog
+- Unreleased
+  - Make the `visibility` and `num-integer` dependencies optional. They are only needed by the
+    `bench_asyncro` and `fft_resampler` features, but were compiled for every build and gave
+    unused dependency warnings.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
