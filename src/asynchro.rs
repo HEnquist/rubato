@@ -202,7 +202,7 @@ where
     ///   of the maximum. For example, with `max_resample_ratio_relative` of 10.0, the ratio can be
     ///   set between `resample_ratio * 10.0` and `resample_ratio / 10.0`.
     /// - `interpolation_type`: Degree of polynomial used for interpolation, see [PolynomialDegree].
-    /// - `chunk_size`: Size of input data in frames.
+    /// - `chunk_size`: Size of the fixed side (input or output, see `fixed`) in frames.
     /// - `nbr_channels`: Number of channels in input/output.
     /// - `fixed`: Deciding whether input or output size is fixed.
     pub fn new_poly(
@@ -292,8 +292,9 @@ where
     ///   of the maximum. For example, with `max_resample_ratio_relative` of 10.0, the ratio can be
     ///   set between `resample_ratio * 10.0` and `resample_ratio / 10.0`.
     /// - `parameters`: Parameters for interpolation, see [SincInterpolationParameters].
-    /// - `chunk_size`: Size of input data in frames.
+    /// - `chunk_size`: Size of the fixed side (input or output, see `fixed`) in frames.
     /// - `nbr_channels`: Number of channels in input/output.
+    /// - `fixed`: Deciding whether input or output size is fixed.
     pub fn new_sinc(
         resample_ratio: f64,
         max_resample_ratio_relative: f64,
@@ -365,8 +366,9 @@ where
     /// - `interpolation_type`: Parameters for interpolation, see `SincInterpolationParameters`.
     /// - `interpolator`: The interpolator to use.
     /// - `f_cutoff`: The relative cutoff frequency the interpolator was built with, reported by [cutoff](Async::cutoff).
-    /// - `chunk_size`: Size of output data in frames.
+    /// - `chunk_size`: Size of the fixed side (input or output, see `fixed`) in frames.
     /// - `nbr_channels`: Number of channels in input/output.
+    /// - `fixed`: Deciding whether input or output size is fixed.
     #[cfg_attr(feature = "bench_asyncro", visibility::make(pub))]
     #[allow(clippy::too_many_arguments)]
     fn new_with_sinc_interpolator(
