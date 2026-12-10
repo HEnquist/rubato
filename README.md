@@ -520,6 +520,7 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
 
 ## Changelog
 - v5.1.1
+  - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
     (input or output), not always the input.
   - Document that `process_into_buffer` writes exactly `output_frames_next()` frames
