@@ -15,19 +15,19 @@ edition = "2021"
 
 [features]
 default = ["fft_resampler"]
-fft_resampler = ["realfft", "num-complex"]
+fft_resampler = ["realfft", "num-complex", "dep:num-integer"]
 log = ["dep:log"]
-bench_asyncro = []
+bench_asyncro = ["dep:visibility"]
 
 [dependencies]
 log = { version = "0.4.18", optional = true }
 realfft = { version = "3.5.0", optional = true }
 num-complex = { version = "0.4", optional = true }
-num-integer = "0.1.45"
+num-integer = { version = "0.1.45", optional = true }
 num-traits = "0.2"
 audioadapter = "5.0"
 audioadapter-buffers = "5.1"
-visibility = "0.1.1"
+visibility = { version = "0.1.1", optional = true }
 windowfunctions = "0.1.1"
 
 [dev-dependencies] 
