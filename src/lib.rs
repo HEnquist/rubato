@@ -258,10 +258,13 @@ where
     /// If either has the wrong number of channels, or if the buffer can hold too few frames,
     /// a [ResampleError] is returned.
     /// Both input and output are allowed to be longer than required.
-    /// Only the [output_frames_next](Resampler::output_frames_next) frames starting at
-    /// `output_offset` are written, and any output frames beyond those are left unchanged.
-    /// Use [output_frames_next](Resampler::output_frames_next) to size the output buffer
-    /// for the next call.
+    /// Exactly [output_frames_next](Resampler::output_frames_next) frames are written,
+    /// starting at `output_offset`.
+    /// The output frames before and after those are left unchanged.
+    /// The output buffer must hold at least `output_offset` plus
+    /// [output_frames_next](Resampler::output_frames_next) frames.
+    /// To allocate a buffer once that is large enough for every call,
+    /// use [output_frames_max](Resampler::output_frames_max).
     /// The number of input frames consumed and the number of output frames written
     /// per channel is returned in a tuple, `(input_frames, output_frames)`.
     fn process_into_buffer(

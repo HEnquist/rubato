@@ -362,8 +362,8 @@ where
     ///   [Adjustable::set_resample_ratio](crate::Adjustable::set_resample_ratio) relative to
     ///   `resample_ratio`, must be finite and >= 1.0. The minimum relative ratio is the reciprocal
     ///   of the maximum. For example, with `max_resample_ratio_relative` of 10.0, the ratio can be
-    ///   set between `resample_ratio` * 10.0 and `resample_ratio` / 10.0.
-    /// - `interpolation_type`: Parameters for interpolation, see `SincInterpolationParameters`.
+    ///   set between `resample_ratio * 10.0` and `resample_ratio / 10.0`.
+    /// - `interpolation_type`: Type of interpolation between sinc points, see [SincInterpolationType].
     /// - `interpolator`: The interpolator to use.
     /// - `f_cutoff`: The relative cutoff frequency the interpolator was built with, reported by [cutoff](Async::cutoff).
     /// - `chunk_size`: Size of the fixed side (input or output, see `fixed`) in frames.
