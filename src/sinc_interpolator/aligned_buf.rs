@@ -23,6 +23,14 @@ const ALIGN: usize = 32;
 ///
 /// Only safe to call `zeroed` for types whose all-zero bit pattern is a valid
 /// value (true for the numeric `Sample` types we use here).
+///
+/// Zero-sized types are rejected at compile time, since the allocator
+/// must not be asked for a zero-sized allocation:
+///
+/// ```compile_fail
+/// use rubato::sinc_interpolator::AlignedBuf;
+/// let _ = AlignedBuf::from_slice(&[(); 4]);
+/// ```
 pub struct AlignedBuf<T> {
     ptr: NonNull<T>,
     len: usize,
@@ -34,6 +42,12 @@ unsafe impl<T: Sync> Sync for AlignedBuf<T> {}
 
 impl<T: Copy> AlignedBuf<T> {
     fn layout(len: usize) -> Layout {
+        const {
+            assert!(
+                mem::size_of::<T>() != 0,
+                "AlignedBuf does not support zero-sized types"
+            )
+        };
         let size = len
             .checked_mul(mem::size_of::<T>())
             .expect("AlignedBuf size overflow");
