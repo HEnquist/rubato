@@ -16,22 +16,23 @@ static FEATURES: &[CpuFeature] = &[CpuFeature::Neon];
 /// Runtime-length f32 fallback with 4 accumulators.
 #[target_feature(enable = "neon")]
 unsafe fn dot_neon_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = vmovq_n_f32(0.0);
     let mut acc1 = vmovq_n_f32(0.0);
     let mut acc2 = vmovq_n_f32(0.0);
     let mut acc3 = vmovq_n_f32(0.0);
     let mut idx = 0;
     for _ in 0..length / 16 {
-        acc0 = vfmaq_f32(acc0, vld1q_f32(wave_cut.get_unchecked(idx)),      vld1q_f32(sinc.get_unchecked(idx)));
-        acc1 = vfmaq_f32(acc1, vld1q_f32(wave_cut.get_unchecked(idx + 4)),  vld1q_f32(sinc.get_unchecked(idx + 4)));
-        acc2 = vfmaq_f32(acc2, vld1q_f32(wave_cut.get_unchecked(idx + 8)),  vld1q_f32(sinc.get_unchecked(idx + 8)));
-        acc3 = vfmaq_f32(acc3, vld1q_f32(wave_cut.get_unchecked(idx + 12)), vld1q_f32(sinc.get_unchecked(idx + 12)));
+        acc0 = vfmaq_f32(acc0, vld1q_f32(w.add(idx)),      vld1q_f32(s.add(idx)));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(w.add(idx + 4)),  vld1q_f32(s.add(idx + 4)));
+        acc2 = vfmaq_f32(acc2, vld1q_f32(w.add(idx + 8)),  vld1q_f32(s.add(idx + 8)));
+        acc3 = vfmaq_f32(acc3, vld1q_f32(w.add(idx + 12)), vld1q_f32(s.add(idx + 12)));
         idx += 16;
     }
     for _ in 0..(length % 16) / 8 {
-        acc0 = vfmaq_f32(acc0, vld1q_f32(wave_cut.get_unchecked(idx)),     vld1q_f32(sinc.get_unchecked(idx)));
-        acc1 = vfmaq_f32(acc1, vld1q_f32(wave_cut.get_unchecked(idx + 4)), vld1q_f32(sinc.get_unchecked(idx + 4)));
+        acc0 = vfmaq_f32(acc0, vld1q_f32(w.add(idx)),     vld1q_f32(s.add(idx)));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(w.add(idx + 4)), vld1q_f32(s.add(idx + 4)));
         idx += 8;
     }
     let sum4 = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
@@ -47,7 +48,8 @@ unsafe fn dot_neon_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usi
 /// for the typical length=256), matching the trip count of dot_neon_f32_dyn.
 #[target_feature(enable = "neon")]
 unsafe fn dot_neon_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = vmovq_n_f64(0.0);
     let mut acc1 = vmovq_n_f64(0.0);
     let mut acc2 = vmovq_n_f64(0.0);
@@ -58,26 +60,26 @@ unsafe fn dot_neon_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usi
     let mut acc7 = vmovq_n_f64(0.0);
     let mut idx = 0;
     for _ in 0..length / 16 {
-        let w0 = vld1q_f64(wave_cut.get_unchecked(idx));
-        let w1 = vld1q_f64(wave_cut.get_unchecked(idx + 2));
-        let w2 = vld1q_f64(wave_cut.get_unchecked(idx + 4));
-        let w3 = vld1q_f64(wave_cut.get_unchecked(idx + 6));
-        let w4 = vld1q_f64(wave_cut.get_unchecked(idx + 8));
-        let w5 = vld1q_f64(wave_cut.get_unchecked(idx + 10));
-        let w6 = vld1q_f64(wave_cut.get_unchecked(idx + 12));
-        let w7 = vld1q_f64(wave_cut.get_unchecked(idx + 14));
-        acc0 = vfmaq_f64(acc0, w0, vld1q_f64(sinc.get_unchecked(idx)));
-        acc1 = vfmaq_f64(acc1, w1, vld1q_f64(sinc.get_unchecked(idx + 2)));
-        acc2 = vfmaq_f64(acc2, w2, vld1q_f64(sinc.get_unchecked(idx + 4)));
-        acc3 = vfmaq_f64(acc3, w3, vld1q_f64(sinc.get_unchecked(idx + 6)));
-        acc4 = vfmaq_f64(acc4, w4, vld1q_f64(sinc.get_unchecked(idx + 8)));
-        acc5 = vfmaq_f64(acc5, w5, vld1q_f64(sinc.get_unchecked(idx + 10)));
-        acc6 = vfmaq_f64(acc6, w6, vld1q_f64(sinc.get_unchecked(idx + 12)));
-        acc7 = vfmaq_f64(acc7, w7, vld1q_f64(sinc.get_unchecked(idx + 14)));
+        let w0 = vld1q_f64(w.add(idx));
+        let w1 = vld1q_f64(w.add(idx + 2));
+        let w2 = vld1q_f64(w.add(idx + 4));
+        let w3 = vld1q_f64(w.add(idx + 6));
+        let w4 = vld1q_f64(w.add(idx + 8));
+        let w5 = vld1q_f64(w.add(idx + 10));
+        let w6 = vld1q_f64(w.add(idx + 12));
+        let w7 = vld1q_f64(w.add(idx + 14));
+        acc0 = vfmaq_f64(acc0, w0, vld1q_f64(s.add(idx)));
+        acc1 = vfmaq_f64(acc1, w1, vld1q_f64(s.add(idx + 2)));
+        acc2 = vfmaq_f64(acc2, w2, vld1q_f64(s.add(idx + 4)));
+        acc3 = vfmaq_f64(acc3, w3, vld1q_f64(s.add(idx + 6)));
+        acc4 = vfmaq_f64(acc4, w4, vld1q_f64(s.add(idx + 8)));
+        acc5 = vfmaq_f64(acc5, w5, vld1q_f64(s.add(idx + 10)));
+        acc6 = vfmaq_f64(acc6, w6, vld1q_f64(s.add(idx + 12)));
+        acc7 = vfmaq_f64(acc7, w7, vld1q_f64(s.add(idx + 14)));
         idx += 16;
     }
     for _ in 0..(length % 16) / 2 {
-        acc0 = vfmaq_f64(acc0, vld1q_f64(wave_cut.get_unchecked(idx)), vld1q_f64(sinc.get_unchecked(idx)));
+        acc0 = vfmaq_f64(acc0, vld1q_f64(w.add(idx)), vld1q_f64(s.add(idx)));
         idx += 2;
     }
     let s01 = vaddq_f64(acc0, acc1);
@@ -96,8 +98,8 @@ pub trait NeonSample: Sized + Send {
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `wave[index..index+length]` and `sinc[..length]` are
-    /// valid, and that `length` is a multiple of 8.
+    /// The caller must ensure that `sinc.len() >= length`, and that `length` is a multiple of 8.
+    /// The function panics if `wave[index..index + length]` is out of bounds.
     unsafe fn get_sinc_dot_product_unsafe(
         wave: &[Self],
         index: usize,
@@ -118,11 +120,13 @@ impl NeonSample for f32 {
     #[target_feature(enable = "neon")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
         let scale_vec = vmovq_n_f32(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 4 {
-            let x = vld1q_f32(input.get_unchecked(idx));
-            let y = vld1q_f32(out.get_unchecked(idx));
-            vst1q_f32(out.get_unchecked_mut(idx) as *mut f32, vfmaq_f32(y, scale_vec, x));
+            let x = vld1q_f32(src.add(idx));
+            let y = vld1q_f32(dst.add(idx));
+            vst1q_f32(dst.add(idx), vfmaq_f32(y, scale_vec, x));
             idx += 4;
         }
     }
@@ -142,11 +146,13 @@ impl NeonSample for f64 {
     #[target_feature(enable = "neon")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
         let scale_vec = vmovq_n_f64(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 2 {
-            let x = vld1q_f64(input.get_unchecked(idx));
-            let y = vld1q_f64(out.get_unchecked(idx));
-            vst1q_f64(out.get_unchecked_mut(idx) as *mut f64, vfmaq_f64(y, scale_vec, x));
+            let x = vld1q_f64(src.add(idx));
+            let y = vld1q_f64(dst.add(idx));
+            vst1q_f64(dst.add(idx), vfmaq_f64(y, scale_vec, x));
             idx += 2;
         }
     }
@@ -178,6 +184,8 @@ where
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
+        // The kernel reads `self.length` values of `sinc` unchecked, so check the length here.
+        let sinc = &sinc[..self.length];
         unsafe { T::get_sinc_dot_product_unsafe(wave, index, sinc, self.length) }
     }
 
@@ -297,6 +305,7 @@ mod tests {
     use crate::sinc_interpolator::SincInterpolator;
     use crate::WindowFunction;
     use num_traits::Float;
+    use std::panic::AssertUnwindSafe;
     use test_log::test;
 
     fn get_sinc_interpolated<T: Float>(wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -341,5 +350,21 @@ mod tests {
         let value = interpolator.get_sinc_interpolated(&wave, 333, 123);
         let check = get_sinc_interpolated(&wave, 333, &sincs[123]);
         assert!((value - check).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn test_neon_dot_product_checks_lengths() {
+        let interpolator = NeonInterpolator::<f32>::new(64, 2, 0.9, WindowFunction::Hann).unwrap();
+        let wave = vec![0.5f32; 128];
+        let sinc = vec![1.0f32; 64];
+        let dot = |index: usize, sinc: &[f32]| {
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                interpolator.get_sinc_dot_product(&wave, index, sinc)
+            }))
+        };
+        assert!(dot(64, &sinc).is_ok());
+        assert!(dot(0, &sinc[..8]).is_err(), "short sinc must panic");
+        assert!(dot(65, &sinc).is_err(), "index past the end of wave must panic");
+        assert!(dot(usize::MAX, &sinc).is_err(), "overflowing index must panic");
     }
 }

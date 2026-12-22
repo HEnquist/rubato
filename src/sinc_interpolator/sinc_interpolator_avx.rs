@@ -23,21 +23,22 @@ static FEATURES: &[CpuFeature] = &[CpuFeature::Avx, CpuFeature::Fma];
 /// Runtime-length fallback with 4 accumulators; handles sinc lengths not in {64, 128, 256}.
 #[target_feature(enable = "avx", enable = "fma")]
 unsafe fn dot_avx_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = _mm256_setzero_ps();
     let mut acc1 = _mm256_setzero_ps();
     let mut acc2 = _mm256_setzero_ps();
     let mut acc3 = _mm256_setzero_ps();
     let mut idx = 0;
     for _ in 0..length / 32 {
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(wave_cut.get_unchecked(idx)),      _mm256_loadu_ps(sinc.get_unchecked(idx)),      acc0);
-        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(wave_cut.get_unchecked(idx + 8)),  _mm256_loadu_ps(sinc.get_unchecked(idx + 8)),  acc1);
-        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(wave_cut.get_unchecked(idx + 16)), _mm256_loadu_ps(sinc.get_unchecked(idx + 16)), acc2);
-        acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(wave_cut.get_unchecked(idx + 24)), _mm256_loadu_ps(sinc.get_unchecked(idx + 24)), acc3);
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx)),      _mm256_loadu_ps(s.add(idx)),      acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 8)),  _mm256_loadu_ps(s.add(idx + 8)),  acc1);
+        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 16)), _mm256_loadu_ps(s.add(idx + 16)), acc2);
+        acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 24)), _mm256_loadu_ps(s.add(idx + 24)), acc3);
         idx += 32;
     }
     for _ in 0..(length % 32) / 8 {
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(wave_cut.get_unchecked(idx)), _mm256_loadu_ps(sinc.get_unchecked(idx)), acc0);
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx)), _mm256_loadu_ps(s.add(idx)), acc0);
         idx += 8;
     }
     let acc = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
@@ -53,21 +54,22 @@ unsafe fn dot_avx_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usiz
 /// Runtime-length fallback for f64; handles sinc lengths not in {64, 128, 256}.
 #[target_feature(enable = "avx", enable = "fma")]
 unsafe fn dot_avx_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = _mm256_setzero_pd();
     let mut acc1 = _mm256_setzero_pd();
     let mut acc2 = _mm256_setzero_pd();
     let mut acc3 = _mm256_setzero_pd();
     let mut idx = 0;
     for _ in 0..length / 16 {
-        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(wave_cut.get_unchecked(idx)),      _mm256_loadu_pd(sinc.get_unchecked(idx)),      acc0);
-        acc1 = _mm256_fmadd_pd(_mm256_loadu_pd(wave_cut.get_unchecked(idx + 4)),  _mm256_loadu_pd(sinc.get_unchecked(idx + 4)),  acc1);
-        acc2 = _mm256_fmadd_pd(_mm256_loadu_pd(wave_cut.get_unchecked(idx + 8)),  _mm256_loadu_pd(sinc.get_unchecked(idx + 8)),  acc2);
-        acc3 = _mm256_fmadd_pd(_mm256_loadu_pd(wave_cut.get_unchecked(idx + 12)), _mm256_loadu_pd(sinc.get_unchecked(idx + 12)), acc3);
+        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx)),      _mm256_loadu_pd(s.add(idx)),      acc0);
+        acc1 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 4)),  _mm256_loadu_pd(s.add(idx + 4)),  acc1);
+        acc2 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 8)),  _mm256_loadu_pd(s.add(idx + 8)),  acc2);
+        acc3 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 12)), _mm256_loadu_pd(s.add(idx + 12)), acc3);
         idx += 16;
     }
     for _ in 0..(length % 16) / 4 {
-        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(wave_cut.get_unchecked(idx)), _mm256_loadu_pd(sinc.get_unchecked(idx)), acc0);
+        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx)), _mm256_loadu_pd(s.add(idx)), acc0);
         idx += 4;
     }
     let acc = _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3));
@@ -85,8 +87,8 @@ pub trait AvxSample: Sized + Send {
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `wave[index..index+length]` and `sinc[..length]` are
-    /// valid, and that `length` is a multiple of 8.
+    /// The caller must ensure that `sinc.len() >= length`, and that `length` is a multiple of 8.
+    /// The function panics if `wave[index..index + length]` is out of bounds.
     unsafe fn get_sinc_dot_product_unsafe(
         wave: &[Self],
         index: usize,
@@ -107,14 +109,13 @@ impl AvxSample for f32 {
     #[target_feature(enable = "avx", enable = "fma")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
         let scale_vec = _mm256_set1_ps(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 8 {
-            let x = _mm256_loadu_ps(input.get_unchecked(idx));
-            let y = _mm256_loadu_ps(out.get_unchecked(idx));
-            _mm256_storeu_ps(
-                out.get_unchecked_mut(idx) as *mut f32,
-                _mm256_fmadd_ps(scale_vec, x, y),
-            );
+            let x = _mm256_loadu_ps(src.add(idx));
+            let y = _mm256_loadu_ps(dst.add(idx));
+            _mm256_storeu_ps(dst.add(idx), _mm256_fmadd_ps(scale_vec, x, y));
             idx += 8;
         }
     }
@@ -134,14 +135,13 @@ impl AvxSample for f64 {
     #[target_feature(enable = "avx", enable = "fma")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
         let scale_vec = _mm256_set1_pd(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 4 {
-            let x = _mm256_loadu_pd(input.get_unchecked(idx));
-            let y = _mm256_loadu_pd(out.get_unchecked(idx));
-            _mm256_storeu_pd(
-                out.get_unchecked_mut(idx) as *mut f64,
-                _mm256_fmadd_pd(scale_vec, x, y),
-            );
+            let x = _mm256_loadu_pd(src.add(idx));
+            let y = _mm256_loadu_pd(dst.add(idx));
+            _mm256_storeu_pd(dst.add(idx), _mm256_fmadd_pd(scale_vec, x, y));
             idx += 4;
         }
     }
@@ -179,6 +179,8 @@ where
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
+        // The kernel reads `self.length` values of `sinc` unchecked, so check the length here.
+        let sinc = &sinc[..self.length];
         unsafe { T::get_sinc_dot_product_unsafe(wave, index, sinc, self.length) }
     }
 
@@ -294,6 +296,7 @@ mod tests {
     use crate::sinc_interpolator::SincInterpolator;
     use crate::WindowFunction;
     use num_traits::Float;
+    use std::panic::AssertUnwindSafe;
     use test_log::test;
 
     fn get_sinc_interpolated<T: Float>(wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -354,5 +357,27 @@ mod tests {
         let value = interpolator.get_sinc_interpolated(&wave, 333, 123);
         let check = get_sinc_interpolated(&wave, 333, &sincs[123]);
         assert!((value - check).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn test_avx_dot_product_checks_lengths() {
+        let interpolator = match AvxInterpolator::<f32>::new(64, 2, 0.9, WindowFunction::Hann) {
+            Ok(interpolator) => interpolator,
+            Err(..) => {
+                assert!(!(is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")));
+                return;
+            }
+        };
+        let wave = vec![0.5f32; 128];
+        let sinc = vec![1.0f32; 64];
+        let dot = |index: usize, sinc: &[f32]| {
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                interpolator.get_sinc_dot_product(&wave, index, sinc)
+            }))
+        };
+        assert!(dot(64, &sinc).is_ok());
+        assert!(dot(0, &sinc[..8]).is_err(), "short sinc must panic");
+        assert!(dot(65, &sinc).is_err(), "index past the end of wave must panic");
+        assert!(dot(usize::MAX, &sinc).is_err(), "overflowing index must panic");
     }
 }
