@@ -273,9 +273,13 @@ macro_rules! fused_sample_decls {
 
 /// Implement the kernel methods of a SIMD sample trait for the sample type `$t`,
 /// with the vector operations of `$ops` and `$k` vector accumulators in the single dot product.
+///
+/// `get_sinc_dot_product_unsafe` and `accumulate_scaled_unsafe` are compiled with the target
+/// features `features`, which keeps them out of the resampler loop.
+/// Inlined there, they slowed the AVX resampler by up to 9%, the fused paths included.
 macro_rules! fused_sample_methods {
-    ($t:ty, $ops:ty, dot_acc = $k:expr) => {
-        #[inline]
+    ($t:ty, $ops:ty, dot_acc = $k:expr, features = [$($feature:literal),+]) => {
+        #[target_feature($(enable = $feature),+)]
         unsafe fn get_sinc_dot_product_unsafe(
             wave: &[$t],
             index: usize,
@@ -286,7 +290,7 @@ macro_rules! fused_sample_methods {
             fused_dot_products::<$t, $ops, 1, $k>(wave, [sinc], length)[0]
         }
 
-        #[inline]
+        #[target_feature($(enable = $feature),+)]
         unsafe fn accumulate_scaled_unsafe(out: &mut [$t], scale: $t, input: &[$t], length: usize) {
             fused_accumulate_scaled::<$t, $ops>(out, scale, input, length)
         }

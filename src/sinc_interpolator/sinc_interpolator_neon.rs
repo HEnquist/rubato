@@ -106,11 +106,11 @@ pub trait NeonSample: Sized + Send {
 }
 
 impl NeonSample for f32 {
-    fused_sample_methods!(f32, Neon, dot_acc = 4);
+    fused_sample_methods!(f32, Neon, dot_acc = 4, features = ["neon"]);
 }
 
 impl NeonSample for f64 {
-    fused_sample_methods!(f64, Neon, dot_acc = 8);
+    fused_sample_methods!(f64, Neon, dot_acc = 8, features = ["neon"]);
 }
 
 /// A NEON accelerated interpolator.

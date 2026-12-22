@@ -111,11 +111,11 @@ pub trait SseSample: Sized + Send {
 }
 
 impl SseSample for f32 {
-    fused_sample_methods!(f32, Sse, dot_acc = 4);
+    fused_sample_methods!(f32, Sse, dot_acc = 4, features = ["sse3"]);
 }
 
 impl SseSample for f64 {
-    fused_sample_methods!(f64, Sse, dot_acc = 8);
+    fused_sample_methods!(f64, Sse, dot_acc = 8, features = ["sse3"]);
 }
 
 /// A SSE accelerated interpolator.

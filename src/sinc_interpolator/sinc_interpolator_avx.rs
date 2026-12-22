@@ -120,11 +120,11 @@ pub trait AvxSample: Sized + Send {
 }
 
 impl AvxSample for f32 {
-    fused_sample_methods!(f32, Avx, dot_acc = 4);
+    fused_sample_methods!(f32, Avx, dot_acc = 4, features = ["avx", "fma"]);
 }
 
 impl AvxSample for f64 {
-    fused_sample_methods!(f64, Avx, dot_acc = 4);
+    fused_sample_methods!(f64, Avx, dot_acc = 4, features = ["avx", "fma"]);
 }
 
 /// An AVX accelerated interpolator.
