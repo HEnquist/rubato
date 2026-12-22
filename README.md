@@ -525,6 +525,10 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
     unused dependency warnings.
   - Reject zero-sized types in `AlignedBuf` at compile time, since they led to a zero-sized
     allocation, which is undefined behaviour.
+  - Check the length of `sinc` in `get_sinc_dot_product` of the AVX, SSE and NEON interpolators.
+    A `sinc` shorter than `nbr_points()` was read out of bounds, now it panics.
+  - Use raw pointer offsets for the SIMD loads and stores, instead of a reference to a single
+    element, which is undefined behaviour under the Stacked Borrows model.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side

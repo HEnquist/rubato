@@ -17,21 +17,22 @@ use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 /// Runtime-length f32 fallback with 4 accumulators.
 #[target_feature(enable = "sse3")]
 unsafe fn dot_sse_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = _mm_setzero_ps();
     let mut acc1 = _mm_setzero_ps();
     let mut acc2 = _mm_setzero_ps();
     let mut acc3 = _mm_setzero_ps();
     let mut idx = 0;
     for _ in 0..length / 16 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(wave_cut.get_unchecked(idx)),      _mm_loadu_ps(sinc.get_unchecked(idx))));
-        acc1 = _mm_add_ps(acc1, _mm_mul_ps(_mm_loadu_ps(wave_cut.get_unchecked(idx + 4)),  _mm_loadu_ps(sinc.get_unchecked(idx + 4))));
-        acc2 = _mm_add_ps(acc2, _mm_mul_ps(_mm_loadu_ps(wave_cut.get_unchecked(idx + 8)),  _mm_loadu_ps(sinc.get_unchecked(idx + 8))));
-        acc3 = _mm_add_ps(acc3, _mm_mul_ps(_mm_loadu_ps(wave_cut.get_unchecked(idx + 12)), _mm_loadu_ps(sinc.get_unchecked(idx + 12))));
+        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)),      _mm_loadu_ps(s.add(idx))));
+        acc1 = _mm_add_ps(acc1, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 4)),  _mm_loadu_ps(s.add(idx + 4))));
+        acc2 = _mm_add_ps(acc2, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 8)),  _mm_loadu_ps(s.add(idx + 8))));
+        acc3 = _mm_add_ps(acc3, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 12)), _mm_loadu_ps(s.add(idx + 12))));
         idx += 16;
     }
     for _ in 0..(length % 16) / 4 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(wave_cut.get_unchecked(idx)), _mm_loadu_ps(sinc.get_unchecked(idx))));
+        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)), _mm_loadu_ps(s.add(idx))));
         idx += 4;
     }
     let temp4 = _mm_add_ps(_mm_add_ps(acc0, acc1), _mm_add_ps(acc2, acc3));
@@ -46,7 +47,8 @@ unsafe fn dot_sse_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usiz
 /// for the typical length=256), matching the trip count of dot_sse_f32_dyn and dot_avx_f64_dyn.
 #[target_feature(enable = "sse3")]
 unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let wave_cut = &wave[index..(index + length)];
+    let w = wave[index..(index + length)].as_ptr();
+    let s = sinc.as_ptr();
     let mut acc0 = _mm_setzero_pd();
     let mut acc1 = _mm_setzero_pd();
     let mut acc2 = _mm_setzero_pd();
@@ -57,18 +59,18 @@ unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usiz
     let mut acc7 = _mm_setzero_pd();
     let mut idx = 0;
     for _ in 0..length / 16 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx)),      _mm_loadu_pd(sinc.get_unchecked(idx))));
-        acc1 = _mm_add_pd(acc1, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 2)),  _mm_loadu_pd(sinc.get_unchecked(idx + 2))));
-        acc2 = _mm_add_pd(acc2, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 4)),  _mm_loadu_pd(sinc.get_unchecked(idx + 4))));
-        acc3 = _mm_add_pd(acc3, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 6)),  _mm_loadu_pd(sinc.get_unchecked(idx + 6))));
-        acc4 = _mm_add_pd(acc4, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 8)),  _mm_loadu_pd(sinc.get_unchecked(idx + 8))));
-        acc5 = _mm_add_pd(acc5, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 10)), _mm_loadu_pd(sinc.get_unchecked(idx + 10))));
-        acc6 = _mm_add_pd(acc6, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 12)), _mm_loadu_pd(sinc.get_unchecked(idx + 12))));
-        acc7 = _mm_add_pd(acc7, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx + 14)), _mm_loadu_pd(sinc.get_unchecked(idx + 14))));
+        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)),      _mm_loadu_pd(s.add(idx))));
+        acc1 = _mm_add_pd(acc1, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 2)),  _mm_loadu_pd(s.add(idx + 2))));
+        acc2 = _mm_add_pd(acc2, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 4)),  _mm_loadu_pd(s.add(idx + 4))));
+        acc3 = _mm_add_pd(acc3, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 6)),  _mm_loadu_pd(s.add(idx + 6))));
+        acc4 = _mm_add_pd(acc4, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 8)),  _mm_loadu_pd(s.add(idx + 8))));
+        acc5 = _mm_add_pd(acc5, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 10)), _mm_loadu_pd(s.add(idx + 10))));
+        acc6 = _mm_add_pd(acc6, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 12)), _mm_loadu_pd(s.add(idx + 12))));
+        acc7 = _mm_add_pd(acc7, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 14)), _mm_loadu_pd(s.add(idx + 14))));
         idx += 16;
     }
     for _ in 0..(length % 16) / 2 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(wave_cut.get_unchecked(idx)), _mm_loadu_pd(sinc.get_unchecked(idx))));
+        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)), _mm_loadu_pd(s.add(idx))));
         idx += 2;
     }
     let s01 = _mm_add_pd(acc0, acc1);
@@ -91,8 +93,8 @@ pub trait SseSample: Sized + Send {
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `wave[index..index+length]` and `sinc[..length]` are
-    /// valid, and that `length` is a multiple of 8.
+    /// The caller must ensure that `sinc.len() >= length`, and that `length` is a multiple of 8.
+    /// The function panics if `wave[index..index + length]` is out of bounds.
     unsafe fn get_sinc_dot_product_unsafe(
         wave: &[Self],
         index: usize,
@@ -113,14 +115,13 @@ impl SseSample for f32 {
     #[target_feature(enable = "sse3")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
         let scale_vec = _mm_set1_ps(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 4 {
-            let x = _mm_loadu_ps(input.get_unchecked(idx));
-            let y = _mm_loadu_ps(out.get_unchecked(idx));
-            _mm_storeu_ps(
-                out.get_unchecked_mut(idx) as *mut f32,
-                _mm_add_ps(y, _mm_mul_ps(scale_vec, x)),
-            );
+            let x = _mm_loadu_ps(src.add(idx));
+            let y = _mm_loadu_ps(dst.add(idx));
+            _mm_storeu_ps(dst.add(idx), _mm_add_ps(y, _mm_mul_ps(scale_vec, x)));
             idx += 4;
         }
     }
@@ -140,14 +141,13 @@ impl SseSample for f64 {
     #[target_feature(enable = "sse3")]
     unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
         let scale_vec = _mm_set1_pd(scale);
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
         let mut idx = 0;
         for _ in 0..length / 2 {
-            let x = _mm_loadu_pd(input.get_unchecked(idx));
-            let y = _mm_loadu_pd(out.get_unchecked(idx));
-            _mm_storeu_pd(
-                out.get_unchecked_mut(idx) as *mut f64,
-                _mm_add_pd(y, _mm_mul_pd(scale_vec, x)),
-            );
+            let x = _mm_loadu_pd(src.add(idx));
+            let y = _mm_loadu_pd(dst.add(idx));
+            _mm_storeu_pd(dst.add(idx), _mm_add_pd(y, _mm_mul_pd(scale_vec, x)));
             idx += 2;
         }
     }
@@ -179,6 +179,8 @@ where
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
+        // The kernel reads `self.length` values of `sinc` unchecked, so check the length here.
+        let sinc = &sinc[..self.length];
         unsafe { T::get_sinc_dot_product_unsafe(wave, index, sinc, self.length) }
     }
 
@@ -294,6 +296,7 @@ mod tests {
     use crate::sinc_interpolator::SincInterpolator;
     use crate::WindowFunction;
     use num_traits::Float;
+    use std::panic::AssertUnwindSafe;
     use test_log::test;
 
     fn get_sinc_interpolated<T: Float>(wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -338,5 +341,21 @@ mod tests {
         let value = interpolator.get_sinc_interpolated(&wave, 333, 123);
         let check = get_sinc_interpolated(&wave, 333, &sincs[123]);
         assert!((value - check).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn test_sse_dot_product_checks_lengths() {
+        let interpolator = SseInterpolator::<f32>::new(64, 2, 0.9, WindowFunction::Hann).unwrap();
+        let wave = vec![0.5f32; 128];
+        let sinc = vec![1.0f32; 64];
+        let dot = |index: usize, sinc: &[f32]| {
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                interpolator.get_sinc_dot_product(&wave, index, sinc)
+            }))
+        };
+        assert!(dot(64, &sinc).is_ok());
+        assert!(dot(0, &sinc[..8]).is_err(), "short sinc must panic");
+        assert!(dot(65, &sinc).is_err(), "index past the end of wave must panic");
+        assert!(dot(usize::MAX, &sinc).is_err(), "overflowing index must panic");
     }
 }
