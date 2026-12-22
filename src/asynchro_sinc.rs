@@ -14,6 +14,10 @@ use crate::windows::{calculate_cutoff, WindowFunction};
 use crate::Sample;
 use audioadapter::AdapterMut;
 
+/// EXPERIMENT: use the fused blend-and-dot primitive for 2 active channels.
+/// Set to false to get the master behaviour back.
+const FUSED_2CH: bool = true;
+
 macro_rules! t {
     // Shorter form of T::coerce(value)
     ($expression:expr) => {
@@ -423,6 +427,43 @@ where
         }
     }
 
+    /// Fused path for exactly two active channels `ch0` and `ch1`: blend the nearest sincs
+    /// and dot both channels in one pass. Returns false if the nearest points span two integer
+    /// indices, or if the interpolator has no fused implementation.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn process_fused_2ch_frame(
+        &self,
+        nearest: &[(isize, isize)],
+        weights: &[T],
+        interpolator_len: usize,
+        (ch0, ch1): (usize, usize),
+        wave_in: &[Vec<T>],
+        wave_out: &mut dyn AdapterMut<T>,
+        frame: usize,
+        output_offset: usize,
+    ) -> bool {
+        let first = nearest[0].0;
+        if nearest[nearest.len() - 1].0 != first {
+            return false;
+        }
+        let base = (first + 2 * interpolator_len as isize) as usize;
+        match self.interpolator.blended_dot_2ch(
+            &wave_in[ch0],
+            &wave_in[ch1],
+            base,
+            nearest,
+            weights,
+        ) {
+            Some((r0, r1)) => {
+                wave_out.write_sample(ch0, frame + output_offset, &r0);
+                wave_out.write_sample(ch1, frame + output_offset, &r1);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Direct path: compute N separate sinc dot products per active channel and combine them
     /// with `interp`. Used for low channel counts where building a combined sinc costs more
     /// than the N separate dot products would.
@@ -477,6 +518,16 @@ where
         let interpolator_len = self.interpolator.nbr_points();
         let oversampling_factor = self.interpolator.nbr_sincs();
         let active_count = channel_mask.iter().filter(|&&a| a).count();
+        let fused_pair = if FUSED_2CH && active_count == 2 {
+            let mut active = channel_mask
+                .iter()
+                .enumerate()
+                .filter(|(_, &a)| a)
+                .map(|(c, _)| c);
+            Some((active.next().unwrap(), active.next().unwrap()))
+        } else {
+            None
+        };
         match self.interpolation {
             SincInterpolationType::Cubic => {
                 // 4 nearest points: combined sinc pays off at 2+ channels.
@@ -487,6 +538,21 @@ where
                     get_nearest_times_4(idx, oversampling_factor as isize, &mut nearest);
                     let frac_offset = t!(idx * oversampling_factor as f64
                         - (idx * oversampling_factor as f64).floor());
+                    if let Some(pair) = fused_pair {
+                        let weights = interp_cubic_weights(frac_offset);
+                        if self.process_fused_2ch_frame(
+                            &nearest,
+                            &weights,
+                            interpolator_len,
+                            pair,
+                            wave_in,
+                            wave_out,
+                            frame,
+                            output_offset,
+                        ) {
+                            continue;
+                        }
+                    }
                     if use_combined {
                         let weights = interp_cubic_weights(frac_offset);
                         self.process_combined_frame(
@@ -557,6 +623,21 @@ where
                     get_nearest_times_2(idx, oversampling_factor as isize, &mut nearest);
                     let frac_offset = t!(idx * oversampling_factor as f64
                         - (idx * oversampling_factor as f64).floor());
+                    if let Some(pair) = fused_pair {
+                        let weights = interp_lin_weights(frac_offset);
+                        if self.process_fused_2ch_frame(
+                            &nearest,
+                            &weights,
+                            interpolator_len,
+                            pair,
+                            wave_in,
+                            wave_out,
+                            frame,
+                            output_offset,
+                        ) {
+                            continue;
+                        }
+                    }
                     if use_combined {
                         let weights = interp_lin_weights(frac_offset);
                         self.process_combined_frame(
@@ -681,5 +762,111 @@ mod tests {
             let blended = w[0] * yvals[0] + w[1] * yvals[1];
             assert!((direct - blended).abs() < 1.0e-12, "mismatch at x={x}");
         }
+    }
+
+    type MakeInterpolator<T> = fn(
+        usize,
+        usize,
+        f32,
+        crate::WindowFunction,
+    ) -> crate::sinc_interpolator::AnyInterpolator<T>;
+
+    /// Run two active channels through the interpolator from `make`, which takes the fused
+    /// path, and compare with the scalar interpolator run on one channel at a time,
+    /// which takes the direct path.
+    fn check_fused_2ch<T: crate::Sample + num_traits::ToPrimitive>(
+        make: MakeInterpolator<T>,
+        tol: f64,
+    ) {
+        use super::{InnerSinc, SincInterpolationType};
+        use crate::asynchro::InnerResampler;
+        use crate::sinc_interpolator::{AnyInterpolator, ScalarInterpolator};
+        use crate::WindowFunction;
+        use audioadapter::Adapter;
+        use audioadapter_buffers::owned::InterleavedOwned;
+
+        let (f_cutoff, os, window, nbr_frames) = (0.9, 64, WindowFunction::BlackmanHarris2, 256);
+        for sinc_len in [24usize, 256] {
+            for interp in [SincInterpolationType::Cubic, SincInterpolationType::Linear] {
+                for mask in [&[true, true][..], &[true, false, true][..]] {
+                    let channels = mask.len();
+                    let wave: Vec<Vec<T>> = (0..channels)
+                        .map(|c| {
+                            (0..4 * sinc_len + nbr_frames)
+                                .map(|i| T::coerce((i as f64 * 0.07 + c as f64 * 0.5).sin()))
+                                .collect()
+                        })
+                        .collect();
+                    let run = |interpolator, mask: &[bool]| {
+                        let mut inner = InnerSinc::new(interpolator, interp);
+                        let mut out = InterleavedOwned::new(T::zero(), channels, nbr_frames);
+                        let start = inner.init_last_index();
+                        let ratio = 44100.0 / 96000.0;
+                        let end =
+                            inner.process(start, nbr_frames, mask, ratio, 0.0, &wave, &mut out, 0);
+                        (end, out)
+                    };
+                    let (end, fused) = run(make(sinc_len, os, f_cutoff, window), mask);
+                    for ch in (0..channels).filter(|&c| mask[c]) {
+                        let single: Vec<bool> = (0..channels).map(|c| c == ch).collect();
+                        let scalar = ScalarInterpolator::<T>::new(sinc_len, os, f_cutoff, window);
+                        let (ref_end, reference) = run(AnyInterpolator::Scalar(scalar), &single);
+                        assert_eq!(end, ref_end);
+                        for f in 0..nbr_frames {
+                            let a = fused.read_sample(ch, f).unwrap().to_f64().unwrap();
+                            let r = reference.read_sample(ch, f).unwrap().to_f64().unwrap();
+                            assert!(
+                                (a - r).abs() < tol,
+                                "len={sinc_len} {interp:?} mask={mask:?} ch={ch} f={f}: {a} vs {r}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn make_scalar<T: crate::Sample>(
+        len: usize,
+        os: usize,
+        f_cutoff: f32,
+        window: crate::WindowFunction,
+    ) -> crate::sinc_interpolator::AnyInterpolator<T> {
+        use crate::sinc_interpolator::{AnyInterpolator, ScalarInterpolator};
+        AnyInterpolator::Scalar(ScalarInterpolator::new(len, os, f_cutoff, window))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn make_neon<T: crate::Sample>(
+        len: usize,
+        os: usize,
+        f_cutoff: f32,
+        window: crate::WindowFunction,
+    ) -> crate::sinc_interpolator::AnyInterpolator<T> {
+        use crate::sinc_interpolator::sinc_interpolator_neon::NeonInterpolator;
+        use crate::sinc_interpolator::AnyInterpolator;
+        AnyInterpolator::Neon(NeonInterpolator::new(len, os, f_cutoff, window).unwrap())
+    }
+
+    #[test]
+    fn fused_2ch_scalar_f64() {
+        check_fused_2ch::<f64>(make_scalar, 1.0e-12);
+    }
+
+    #[test]
+    fn fused_2ch_scalar_f32() {
+        check_fused_2ch::<f32>(make_scalar, 1.0e-5);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn fused_2ch_neon_f64() {
+        check_fused_2ch::<f64>(make_neon, 1.0e-12);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn fused_2ch_neon_f32() {
+        check_fused_2ch::<f32>(make_neon, 1.0e-5);
     }
 }
