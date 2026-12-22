@@ -14,10 +14,6 @@ use crate::windows::{calculate_cutoff, WindowFunction};
 use crate::Sample;
 use audioadapter::AdapterMut;
 
-/// EXPERIMENT: use the fused blend-and-dot primitive for 2 active channels.
-/// Set to false to get the master behaviour back.
-const FUSED_2CH: bool = true;
-
 macro_rules! t {
     // Shorter form of T::coerce(value)
     ($expression:expr) => {
@@ -518,7 +514,8 @@ where
         let interpolator_len = self.interpolator.nbr_points();
         let oversampling_factor = self.interpolator.nbr_sincs();
         let active_count = channel_mask.iter().filter(|&&a| a).count();
-        let fused_pair = if FUSED_2CH && active_count == 2 {
+        // Exactly two active channels: try the fused blend-and-dot first.
+        let fused_pair = if active_count == 2 {
             let mut active = channel_mask
                 .iter()
                 .enumerate()
@@ -848,6 +845,35 @@ mod tests {
         AnyInterpolator::Neon(NeonInterpolator::new(len, os, f_cutoff, window).unwrap())
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn make_avx<T: crate::Sample>(
+        len: usize,
+        os: usize,
+        f_cutoff: f32,
+        window: crate::WindowFunction,
+    ) -> crate::sinc_interpolator::AnyInterpolator<T> {
+        use crate::sinc_interpolator::sinc_interpolator_avx::AvxInterpolator;
+        use crate::sinc_interpolator::AnyInterpolator;
+        AnyInterpolator::Avx(AvxInterpolator::new(len, os, f_cutoff, window).unwrap())
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn make_sse<T: crate::Sample>(
+        len: usize,
+        os: usize,
+        f_cutoff: f32,
+        window: crate::WindowFunction,
+    ) -> crate::sinc_interpolator::AnyInterpolator<T> {
+        use crate::sinc_interpolator::sinc_interpolator_sse::SseInterpolator;
+        use crate::sinc_interpolator::AnyInterpolator;
+        AnyInterpolator::Sse(SseInterpolator::new(len, os, f_cutoff, window).unwrap())
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn has_avx() -> bool {
+        is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
+    }
+
     #[test]
     fn fused_2ch_scalar_f64() {
         check_fused_2ch::<f64>(make_scalar, 1.0e-12);
@@ -868,5 +894,33 @@ mod tests {
     #[test]
     fn fused_2ch_neon_f32() {
         check_fused_2ch::<f32>(make_neon, 1.0e-5);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_2ch_avx_f64() {
+        if has_avx() {
+            check_fused_2ch::<f64>(make_avx, 1.0e-12);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_2ch_avx_f32() {
+        if has_avx() {
+            check_fused_2ch::<f32>(make_avx, 1.0e-5);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_2ch_sse_f64() {
+        check_fused_2ch::<f64>(make_sse, 1.0e-12);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_2ch_sse_f32() {
+        check_fused_2ch::<f32>(make_sse, 1.0e-5);
     }
 }

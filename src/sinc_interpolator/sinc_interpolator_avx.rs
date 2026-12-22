@@ -8,12 +8,12 @@ use core::arch::x86_64::{
     _mm256_extractf128_ps,
 };
 use core::arch::x86_64::{
-    _mm256_add_pd, _mm256_fmadd_pd, _mm256_loadu_pd, _mm256_set1_pd, _mm256_setzero_pd,
-    _mm256_storeu_pd, _mm_add_pd, _mm_hadd_pd, _mm_store_sd,
+    _mm256_add_pd, _mm256_fmadd_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
+    _mm256_setzero_pd, _mm256_storeu_pd, _mm_add_pd, _mm_hadd_pd, _mm_store_sd,
 };
 use core::arch::x86_64::{
-    _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_setzero_ps,
-    _mm256_storeu_ps, _mm_add_ps, _mm_hadd_ps, _mm_store_ss,
+    _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps,
+    _mm256_setzero_ps, _mm256_storeu_ps, _mm_add_ps, _mm_hadd_ps, _mm_store_ss,
 };
 use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
@@ -81,6 +81,55 @@ unsafe fn dot_avx_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usiz
     result
 }
 
+/// Blend `N` sinc rows at offset `o` into one vector, `sum(w[i] * rows[i][o..o + 8])`.
+#[inline]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn blend_f32<const N: usize>(rows: &[&[f32]; N], w: &[__m256; N], o: usize) -> __m256 {
+    let mut f = _mm256_mul_ps(w[0], _mm256_loadu_ps(rows[0].get_unchecked(o)));
+    for i in 1..N {
+        f = _mm256_fmadd_ps(w[i], _mm256_loadu_ps(rows[i].get_unchecked(o)), f);
+    }
+    f
+}
+
+/// Blend `N` sinc rows at offset `o` into one vector, `sum(w[i] * rows[i][o..o + 4])`.
+#[inline]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn blend_f64<const N: usize>(rows: &[&[f64]; N], w: &[__m256d; N], o: usize) -> __m256d {
+    let mut f = _mm256_mul_pd(w[0], _mm256_loadu_pd(rows[0].get_unchecked(o)));
+    for i in 1..N {
+        f = _mm256_fmadd_pd(w[i], _mm256_loadu_pd(rows[i].get_unchecked(o)), f);
+    }
+    f
+}
+
+/// Sum the 8 lanes of an f32 vector.
+#[inline]
+#[target_feature(enable = "avx")]
+unsafe fn hsum_f32(acc: __m256) -> f32 {
+    let acc_low = _mm_add_ps(_mm256_extractf128_ps(acc, 1), _mm256_castps256_ps128(acc));
+    let temp2 = _mm_hadd_ps(acc_low, acc_low);
+    let temp1 = _mm_hadd_ps(temp2, temp2);
+    let mut result = 0.0f32;
+    _mm_store_ss(&mut result, temp1);
+    result
+}
+
+/// Sum the 4 lanes of an f64 vector.
+#[inline]
+#[target_feature(enable = "avx")]
+unsafe fn hsum_f64(acc: __m256d) -> f64 {
+    let temp2 = _mm_add_pd(_mm256_extractf128_pd(acc, 1), _mm256_castpd256_pd128(acc));
+    let temp1 = _mm_hadd_pd(temp2, temp2);
+    let mut result = 0.0f64;
+    _mm_store_sd(&mut result, temp1);
+    result
+}
+
+/// Number of vector accumulators per channel in the fused two-channel kernels.
+/// Both 1 and 4 measured slower than 2, with 4 running short of the 16 vector registers.
+const FUSED_ACC: usize = 2;
+
 /// Trait governing what can be done with an AvxSample.
 pub trait AvxSample: Sized + Send {
     /// Compute the dot product of `wave[index..]` with `sinc` using AVX instructions.
@@ -103,6 +152,20 @@ pub trait AvxSample: Sized + Send {
     /// The caller must ensure that `out[..length]` and `input[..length]` are valid,
     /// and that `length` is a multiple of 8.
     unsafe fn accumulate_scaled_unsafe(out: &mut [Self], scale: Self, input: &[Self], length: usize);
+
+    /// Blend the `N` sinc `rows` with `weights` and dot the result with two waves, in one pass.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `wave0`, `wave1` and every row hold at least `length`
+    /// values, and that `length` is a multiple of 8.
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[Self],
+        wave1: &[Self],
+        rows: [&[Self]; N],
+        weights: [Self; N],
+        length: usize,
+    ) -> (Self, Self);
 }
 
 impl AvxSample for f32 {
@@ -128,6 +191,44 @@ impl AvxSample for f32 {
         length: usize,
     ) -> f32 {
         dot_avx_f32_dyn(wave, index, sinc, length)
+    }
+
+    #[target_feature(enable = "avx", enable = "fma")]
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[f32],
+        wave1: &[f32],
+        rows: [&[f32]; N],
+        weights: [f32; N],
+        length: usize,
+    ) -> (f32, f32) {
+        let mut w = [_mm256_setzero_ps(); N];
+        for i in 0..N {
+            w[i] = _mm256_set1_ps(weights[i]);
+        }
+        let mut acc0 = [_mm256_setzero_ps(); FUSED_ACC];
+        let mut acc1 = [_mm256_setzero_ps(); FUSED_ACC];
+        let mut idx = 0;
+        for _ in 0..length / (8 * FUSED_ACC) {
+            for k in 0..FUSED_ACC {
+                let o = idx + 8 * k;
+                let f = blend_f32(&rows, &w, o);
+                acc0[k] = _mm256_fmadd_ps(_mm256_loadu_ps(wave0.get_unchecked(o)), f, acc0[k]);
+                acc1[k] = _mm256_fmadd_ps(_mm256_loadu_ps(wave1.get_unchecked(o)), f, acc1[k]);
+            }
+            idx += 8 * FUSED_ACC;
+        }
+        for k in 0..(length - idx) / 8 {
+            let o = idx + 8 * k;
+            let f = blend_f32(&rows, &w, o);
+            acc0[k] = _mm256_fmadd_ps(_mm256_loadu_ps(wave0.get_unchecked(o)), f, acc0[k]);
+            acc1[k] = _mm256_fmadd_ps(_mm256_loadu_ps(wave1.get_unchecked(o)), f, acc1[k]);
+        }
+        let (mut s0, mut s1) = (acc0[0], acc1[0]);
+        for k in 1..FUSED_ACC {
+            s0 = _mm256_add_ps(s0, acc0[k]);
+            s1 = _mm256_add_ps(s1, acc1[k]);
+        }
+        (hsum_f32(s0), hsum_f32(s1))
     }
 }
 
@@ -161,6 +262,44 @@ impl AvxSample for f64 {
         // stays short enough for the LSD to replay at near-peak throughput.
         dot_avx_f64_dyn(wave, index, sinc, length)
     }
+
+    #[target_feature(enable = "avx", enable = "fma")]
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[f64],
+        wave1: &[f64],
+        rows: [&[f64]; N],
+        weights: [f64; N],
+        length: usize,
+    ) -> (f64, f64) {
+        let mut w = [_mm256_setzero_pd(); N];
+        for i in 0..N {
+            w[i] = _mm256_set1_pd(weights[i]);
+        }
+        let mut acc0 = [_mm256_setzero_pd(); FUSED_ACC];
+        let mut acc1 = [_mm256_setzero_pd(); FUSED_ACC];
+        let mut idx = 0;
+        for _ in 0..length / (4 * FUSED_ACC) {
+            for k in 0..FUSED_ACC {
+                let o = idx + 4 * k;
+                let f = blend_f64(&rows, &w, o);
+                acc0[k] = _mm256_fmadd_pd(_mm256_loadu_pd(wave0.get_unchecked(o)), f, acc0[k]);
+                acc1[k] = _mm256_fmadd_pd(_mm256_loadu_pd(wave1.get_unchecked(o)), f, acc1[k]);
+            }
+            idx += 4 * FUSED_ACC;
+        }
+        for k in 0..(length - idx) / 4 {
+            let o = idx + 4 * k;
+            let f = blend_f64(&rows, &w, o);
+            acc0[k] = _mm256_fmadd_pd(_mm256_loadu_pd(wave0.get_unchecked(o)), f, acc0[k]);
+            acc1[k] = _mm256_fmadd_pd(_mm256_loadu_pd(wave1.get_unchecked(o)), f, acc1[k]);
+        }
+        let (mut s0, mut s1) = (acc0[0], acc1[0]);
+        for k in 1..FUSED_ACC {
+            s0 = _mm256_add_pd(s0, acc0[k]);
+            s1 = _mm256_add_pd(s1, acc1[k]);
+        }
+        (hsum_f64(s0), hsum_f64(s1))
+    }
 }
 
 /// An AVX accelerated interpolator.
@@ -175,7 +314,7 @@ where
 
 impl<T> SincInterpolator<T> for AvxInterpolator<T>
 where
-    T: AvxSample,
+    T: AvxSample + Copy,
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -241,6 +380,23 @@ where
             }
         }
         min_idx
+    }
+
+    #[inline]
+    fn blended_dot_2ch(
+        &self,
+        wave0: &[T],
+        wave1: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        weights: &[T],
+    ) -> Option<(T, T)> {
+        let len = self.length;
+        let w0 = &wave0[index..index + len];
+        let w1 = &wave1[index..index + len];
+        with_blend_arrays!(self.sincs, nearest, weights, |rows, w| unsafe {
+            T::blended_dot_2ch_unsafe(w0, w1, rows, w, len)
+        })
     }
 }
 

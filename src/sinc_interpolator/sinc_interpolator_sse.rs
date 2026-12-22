@@ -84,6 +84,32 @@ unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usiz
     result
 }
 
+/// Blend `N` sinc rows at offset `o` into one vector, `sum(w[i] * rows[i][o..o + 4])`.
+#[inline]
+#[target_feature(enable = "sse3")]
+unsafe fn blend_f32<const N: usize>(rows: &[&[f32]; N], w: &[__m128; N], o: usize) -> __m128 {
+    let mut f = _mm_mul_ps(w[0], _mm_loadu_ps(rows[0].get_unchecked(o)));
+    for i in 1..N {
+        f = _mm_add_ps(f, _mm_mul_ps(w[i], _mm_loadu_ps(rows[i].get_unchecked(o))));
+    }
+    f
+}
+
+/// Blend `N` sinc rows at offset `o` into one vector, `sum(w[i] * rows[i][o..o + 2])`.
+#[inline]
+#[target_feature(enable = "sse3")]
+unsafe fn blend_f64<const N: usize>(rows: &[&[f64]; N], w: &[__m128d; N], o: usize) -> __m128d {
+    let mut f = _mm_mul_pd(w[0], _mm_loadu_pd(rows[0].get_unchecked(o)));
+    for i in 1..N {
+        f = _mm_add_pd(f, _mm_mul_pd(w[i], _mm_loadu_pd(rows[i].get_unchecked(o))));
+    }
+    f
+}
+
+/// Number of vector accumulators per channel in the fused two-channel kernels.
+/// Both 1 and 4 measured slower than 2, with 4 running short of the 16 vector registers.
+const FUSED_ACC: usize = 2;
+
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Sse3];
 
@@ -109,6 +135,20 @@ pub trait SseSample: Sized + Send {
     /// The caller must ensure that `out[..length]` and `input[..length]` are valid,
     /// and that `length` is a multiple of 8.
     unsafe fn accumulate_scaled_unsafe(out: &mut [Self], scale: Self, input: &[Self], length: usize);
+
+    /// Blend the `N` sinc `rows` with `weights` and dot the result with two waves, in one pass.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `wave0`, `wave1` and every row hold at least `length`
+    /// values, and that `length` is a multiple of 8.
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[Self],
+        wave1: &[Self],
+        rows: [&[Self]; N],
+        weights: [Self; N],
+        length: usize,
+    ) -> (Self, Self);
 }
 
 impl SseSample for f32 {
@@ -134,6 +174,49 @@ impl SseSample for f32 {
         length: usize,
     ) -> f32 {
         dot_sse_f32_dyn(wave, index, sinc, length)
+    }
+
+    #[target_feature(enable = "sse3")]
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[f32],
+        wave1: &[f32],
+        rows: [&[f32]; N],
+        weights: [f32; N],
+        length: usize,
+    ) -> (f32, f32) {
+        let mut w = [_mm_setzero_ps(); N];
+        for i in 0..N {
+            w[i] = _mm_set1_ps(weights[i]);
+        }
+        let mut acc0 = [_mm_setzero_ps(); FUSED_ACC];
+        let mut acc1 = [_mm_setzero_ps(); FUSED_ACC];
+        let mut idx = 0;
+        for _ in 0..length / (4 * FUSED_ACC) {
+            for k in 0..FUSED_ACC {
+                let o = idx + 4 * k;
+                let f = blend_f32(&rows, &w, o);
+                acc0[k] = _mm_add_ps(acc0[k], _mm_mul_ps(_mm_loadu_ps(wave0.get_unchecked(o)), f));
+                acc1[k] = _mm_add_ps(acc1[k], _mm_mul_ps(_mm_loadu_ps(wave1.get_unchecked(o)), f));
+            }
+            idx += 4 * FUSED_ACC;
+        }
+        for k in 0..(length - idx) / 4 {
+            let o = idx + 4 * k;
+            let f = blend_f32(&rows, &w, o);
+            acc0[k] = _mm_add_ps(acc0[k], _mm_mul_ps(_mm_loadu_ps(wave0.get_unchecked(o)), f));
+            acc1[k] = _mm_add_ps(acc1[k], _mm_mul_ps(_mm_loadu_ps(wave1.get_unchecked(o)), f));
+        }
+        let (mut s0, mut s1) = (acc0[0], acc1[0]);
+        for k in 1..FUSED_ACC {
+            s0 = _mm_add_ps(s0, acc0[k]);
+            s1 = _mm_add_ps(s1, acc1[k]);
+        }
+        // One hadd sums lanes pairwise for both channels at once: [s0_01, s0_23, s1_01, s1_23].
+        let pairs = _mm_hadd_ps(s0, s1);
+        let sums = _mm_hadd_ps(pairs, pairs);
+        let mut out = [0.0f32; 4];
+        _mm_storeu_ps(out.as_mut_ptr(), sums);
+        (out[0], out[1])
     }
 }
 
@@ -161,6 +244,48 @@ impl SseSample for f64 {
     ) -> f64 {
         dot_sse_f64_dyn(wave, index, sinc, length)
     }
+
+    #[target_feature(enable = "sse3")]
+    unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        wave0: &[f64],
+        wave1: &[f64],
+        rows: [&[f64]; N],
+        weights: [f64; N],
+        length: usize,
+    ) -> (f64, f64) {
+        let mut w = [_mm_setzero_pd(); N];
+        for i in 0..N {
+            w[i] = _mm_set1_pd(weights[i]);
+        }
+        let mut acc0 = [_mm_setzero_pd(); FUSED_ACC];
+        let mut acc1 = [_mm_setzero_pd(); FUSED_ACC];
+        let mut idx = 0;
+        for _ in 0..length / (2 * FUSED_ACC) {
+            for k in 0..FUSED_ACC {
+                let o = idx + 2 * k;
+                let f = blend_f64(&rows, &w, o);
+                acc0[k] = _mm_add_pd(acc0[k], _mm_mul_pd(_mm_loadu_pd(wave0.get_unchecked(o)), f));
+                acc1[k] = _mm_add_pd(acc1[k], _mm_mul_pd(_mm_loadu_pd(wave1.get_unchecked(o)), f));
+            }
+            idx += 2 * FUSED_ACC;
+        }
+        for k in 0..(length - idx) / 2 {
+            let o = idx + 2 * k;
+            let f = blend_f64(&rows, &w, o);
+            acc0[k] = _mm_add_pd(acc0[k], _mm_mul_pd(_mm_loadu_pd(wave0.get_unchecked(o)), f));
+            acc1[k] = _mm_add_pd(acc1[k], _mm_mul_pd(_mm_loadu_pd(wave1.get_unchecked(o)), f));
+        }
+        let (mut s0, mut s1) = (acc0[0], acc1[0]);
+        for k in 1..FUSED_ACC {
+            s0 = _mm_add_pd(s0, acc0[k]);
+            s1 = _mm_add_pd(s1, acc1[k]);
+        }
+        // One hadd sums both channels at once: [s0_0 + s0_1, s1_0 + s1_1].
+        let sums = _mm_hadd_pd(s0, s1);
+        let mut out = [0.0f64; 2];
+        _mm_storeu_pd(out.as_mut_ptr(), sums);
+        (out[0], out[1])
+    }
 }
 
 /// A SSE accelerated interpolator.
@@ -175,7 +300,7 @@ where
 
 impl<T> SincInterpolator<T> for SseInterpolator<T>
 where
-    T: SseSample,
+    T: SseSample + Copy,
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -241,6 +366,23 @@ where
             }
         }
         min_idx
+    }
+
+    #[inline]
+    fn blended_dot_2ch(
+        &self,
+        wave0: &[T],
+        wave1: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        weights: &[T],
+    ) -> Option<(T, T)> {
+        let len = self.length;
+        let w0 = &wave0[index..index + len];
+        let w1 = &wave1[index..index + len];
+        with_blend_arrays!(self.sincs, nearest, weights, |rows, w| unsafe {
+            T::blended_dot_2ch_unsafe(w0, w1, rows, w, len)
+        })
     }
 }
 

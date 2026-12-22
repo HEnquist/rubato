@@ -529,6 +529,9 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
     A `sinc` shorter than `nbr_points()` was read out of bounds, now it panics.
   - Use raw pointer offsets for the SIMD loads and stores, instead of a reference to a single
     element, which is undefined behaviour under the Stacked Borrows model.
+  - Faster stereo for the asynchronous sinc resampler with cubic and linear interpolation.
+    A new `SincInterpolator::blended_dot_2ch` method blends the nearest sincs and dots
+    two channels in one pass, with AVX, SSE, NEON and scalar implementations.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
