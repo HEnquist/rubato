@@ -106,6 +106,10 @@ macro_rules! with_blend_arrays {
     }};
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[macro_use]
+mod fused;
+
 interpolator! {
     #[cfg(target_arch = "x86_64")]
     mod sinc_interpolator_avx;
@@ -185,6 +189,18 @@ pub trait SincInterpolator<T>: Send {
             "combined must be nbr_points()+1: the extra element holds any spillover \
              from nearest points at the higher integer index"
         );
+        let first = nearest[0].0;
+        if nearest[nearest.len() - 1].0 == first {
+            // All points share one integer index: blend in one pass, nothing spills over.
+            let (out, last) = combined.split_at_mut(self.nbr_points());
+            let blended = with_blend_arrays!(self.get_sincs(), nearest, weights, |rows, w| {
+                blend_into_scalar(out, rows, w)
+            });
+            if blended.is_some() {
+                last[0] = T::zero();
+                return first;
+            }
+        }
         let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
         // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
         unsafe {
@@ -214,6 +230,35 @@ pub trait SincInterpolator<T>: Send {
         _weights: &[T],
     ) -> Option<(T, T)> {
         None
+    }
+
+    /// Dot one wave starting at `index` with each of the sincs in `nearest`,
+    /// and write one result per point to `out`.
+    /// All points in `nearest` must share the same integer index.
+    ///
+    /// Returns `false` if the interpolator has no fused implementation,
+    /// and the caller then falls back to one [SincInterpolator::get_sinc_interpolated] per point.
+    #[inline]
+    fn dot_products_1ch(
+        &self,
+        _wave: &[T],
+        _index: usize,
+        _nearest: &[(isize, isize)],
+        _out: &mut [T],
+    ) -> bool {
+        false
+    }
+}
+
+/// Plain-Rust blend of the `N` sinc `rows` with `weights`, written to `out`.
+fn blend_into_scalar<T: Sample, const N: usize>(out: &mut [T], rows: [&[T]; N], weights: [T; N]) {
+    for (o, &r) in out.iter_mut().zip(rows[0]) {
+        *o = weights[0] * r;
+    }
+    for i in 1..N {
+        for (o, &r) in out.iter_mut().zip(rows[i]) {
+            *o += weights[i] * r;
+        }
     }
 }
 
@@ -305,6 +350,17 @@ where
         weights: &[T],
     ) -> Option<(T, T)> {
         dispatch!(self, blended_dot_2ch(wave0, wave1, index, nearest, weights))
+    }
+
+    #[inline]
+    fn dot_products_1ch(
+        &self,
+        wave: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        out: &mut [T],
+    ) -> bool {
+        dispatch!(self, dot_products_1ch(wave, index, nearest, out))
     }
 }
 
