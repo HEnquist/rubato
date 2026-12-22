@@ -82,28 +82,38 @@ macro_rules! interpolator {
     }
 }
 
-/// Turn the 2, 3 or 4 `nearest` points and their `weights` into fixed-size arrays of sinc rows
-/// and weights, and evaluate `$call` with them, wrapped in `Some`.
+/// Turn the 2, 3 or 4 `nearest` points into a fixed-size array of sinc rows,
+/// and evaluate `$call` with it, wrapped in `Some`.
 /// Evaluates to `None` for any other number of points.
-macro_rules! with_blend_arrays {
-    ($sincs:expr, $nearest:expr, $weights:expr, |$rows:ident, $w:ident| $call:expr) => {{
+macro_rules! with_rows {
+    ($sincs:expr, $nearest:expr, |$rows:ident| $call:expr) => {{
         let row = |i: usize| &$sincs[$nearest[i].1 as usize][..];
-        match $weights {
-            &[a, b] => {
-                let ($rows, $w) = ([row(0), row(1)], [a, b]);
+        match $nearest.len() {
+            2 => {
+                let $rows = [row(0), row(1)];
                 Some($call)
             }
-            &[a, b, c] => {
-                let ($rows, $w) = ([row(0), row(1), row(2)], [a, b, c]);
+            3 => {
+                let $rows = [row(0), row(1), row(2)];
                 Some($call)
             }
-            &[a, b, c, d] => {
-                let ($rows, $w) = ([row(0), row(1), row(2), row(3)], [a, b, c, d]);
+            4 => {
+                let $rows = [row(0), row(1), row(2), row(3)];
                 Some($call)
             }
             _ => None,
         }
     }};
+}
+
+/// Like `with_rows!`, and also turn `weights` into a fixed-size array.
+macro_rules! with_blend_arrays {
+    ($sincs:expr, $nearest:expr, $weights:expr, |$rows:ident, $w:ident| $call:expr) => {
+        with_rows!($sincs, $nearest, |$rows| {
+            let $w = $weights.try_into().unwrap();
+            $call
+        })
+    };
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

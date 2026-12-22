@@ -424,70 +424,57 @@ where
     }
 
     /// Fused path for exactly two active channels `ch0` and `ch1`: blend the nearest sincs
-    /// and dot both channels in one pass.
+    /// and dot both channels from `base` in one pass.
+    /// Returns `false` if the interpolator has no fused implementation.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn process_fused_2ch_frame(
         &self,
         nearest: &[(isize, isize)],
         weights: &[T],
-        interpolator_len: usize,
+        base: usize,
         (ch0, ch1): (usize, usize),
         wave_in: &[Vec<T>],
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
-    ) -> Fused {
-        let first = nearest[0].0;
-        if nearest[nearest.len() - 1].0 != first {
-            return Fused::Straddles;
-        }
-        let base = (first + 2 * interpolator_len as isize) as usize;
-        match self.interpolator.blended_dot_2ch(
-            &wave_in[ch0],
-            &wave_in[ch1],
-            base,
-            nearest,
-            weights,
-        ) {
-            Some((r0, r1)) => {
-                wave_out.write_sample(ch0, frame + output_offset, &r0);
-                wave_out.write_sample(ch1, frame + output_offset, &r1);
-                Fused::Done
-            }
-            None => Fused::Unsupported,
-        }
+    ) -> bool {
+        let Some((r0, r1)) =
+            self.interpolator
+                .blended_dot_2ch(&wave_in[ch0], &wave_in[ch1], base, nearest, weights)
+        else {
+            return false;
+        };
+        wave_out.write_sample(ch0, frame + output_offset, &r0);
+        wave_out.write_sample(ch1, frame + output_offset, &r1);
+        true
     }
 
-    /// Fused path for exactly one active channel `chan`: dot the wave with each of the nearest
-    /// sincs, loading the wave only once, and combine the results with `interp`.
+    /// Fused path for exactly one active channel `chan`: dot the wave from `base` with each of
+    /// the nearest sincs, loading the wave only once, and combine the results with `interp`.
+    /// Returns `false` if the interpolator has no fused implementation.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn process_fused_1ch_frame<const N: usize>(
         &self,
         nearest: &[(isize, isize); N],
-        interpolator_len: usize,
+        base: usize,
         chan: usize,
         wave_in: &[Vec<T>],
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
         interp: impl Fn(&[T; N]) -> T,
-    ) -> Fused {
-        let first = nearest[0].0;
-        if nearest[N - 1].0 != first {
-            return Fused::Straddles;
-        }
-        let base = (first + 2 * interpolator_len as isize) as usize;
+    ) -> bool {
         let mut points = [T::zero(); N];
         if !self
             .interpolator
             .dot_products_1ch(&wave_in[chan], base, nearest, &mut points)
         {
-            return Fused::Unsupported;
+            return false;
         }
         wave_out.write_sample(chan, frame + output_offset, &interp(&points));
-        Fused::Done
+        true
     }
 
     /// Direct path: compute N separate sinc dot products per active channel and combine them
@@ -524,9 +511,9 @@ where
 
     /// The frame loop for interpolation between `N` nearest sinc points.
     ///
-    /// One or two active channels first try the fused paths. Otherwise, and whenever a fused
-    /// path declines, the combined sinc is used from `combined_from` active channels up,
-    /// and the direct path below that. An interpolator without a fused implementation
+    /// One or two active channels take the fused paths when the nearest points share one
+    /// integer index. Otherwise the combined sinc is used from `combined_from` active channels
+    /// up, and the direct path below that. An interpolator without a fused implementation
     /// is only asked once.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -565,36 +552,36 @@ where
             get_nearest(idx, oversampling_factor as isize, &mut nearest);
             let frac_offset =
                 t!(idx * oversampling_factor as f64 - (idx * oversampling_factor as f64).floor());
-            let result = match fused {
-                FusedChannels::One(chan) => self.process_fused_1ch_frame(
-                    &nearest,
-                    interpolator_len,
-                    chan,
-                    wave_in,
-                    wave_out,
-                    frame,
-                    output_offset,
-                    |pts| interp(frac_offset, pts),
-                ),
-                FusedChannels::Two(ch0, ch1) => {
-                    let weights = get_weights(frac_offset);
-                    self.process_fused_2ch_frame(
+            let first = nearest[0].0;
+            if nearest[N - 1].0 == first {
+                let base = (first + 2 * interpolator_len as isize) as usize;
+                let done = match fused {
+                    FusedChannels::One(chan) => self.process_fused_1ch_frame(
                         &nearest,
-                        &weights,
-                        interpolator_len,
+                        base,
+                        chan,
+                        wave_in,
+                        wave_out,
+                        frame,
+                        output_offset,
+                        |pts| interp(frac_offset, pts),
+                    ),
+                    FusedChannels::Two(ch0, ch1) => self.process_fused_2ch_frame(
+                        &nearest,
+                        &get_weights(frac_offset),
+                        base,
                         (ch0, ch1),
                         wave_in,
                         wave_out,
                         frame,
                         output_offset,
-                    )
+                    ),
+                    FusedChannels::Other => false,
+                };
+                if done {
+                    continue;
                 }
-                FusedChannels::Other => Fused::Unsupported,
-            };
-            match result {
-                Fused::Done => continue,
-                Fused::Unsupported => fused = FusedChannels::Other,
-                Fused::Straddles => {}
+                fused = FusedChannels::Other;
             }
             if use_combined {
                 let weights = get_weights(frac_offset);
@@ -634,16 +621,6 @@ enum FusedChannels {
     Two(usize, usize),
     /// Any other number of active channels, or an interpolator without a fused path.
     Other,
-}
-
-/// The outcome of trying a fused path for one frame.
-enum Fused {
-    /// The frame is done.
-    Done,
-    /// The nearest points span two integer indices, this frame needs another path.
-    Straddles,
-    /// The interpolator has no fused implementation, no frame can use the fused path.
-    Unsupported,
 }
 
 impl<T> InnerResampler<T> for InnerSinc<T>
@@ -931,58 +908,32 @@ mod tests {
         AnyInterpolator::Sse(SseInterpolator::new(len, os, f_cutoff, window).unwrap())
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn has_avx() -> bool {
-        is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
-    }
-
     #[test]
-    fn fused_scalar_f64() {
+    fn fused_scalar() {
         check_fused::<f64>(make_scalar, 1.0e-12);
-    }
-
-    #[test]
-    fn fused_scalar_f32() {
         check_fused::<f32>(make_scalar, 1.0e-5);
     }
 
     #[cfg(target_arch = "aarch64")]
     #[test]
-    fn fused_neon_f64() {
+    fn fused_neon() {
         check_fused::<f64>(make_neon, 1.0e-12);
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    fn fused_neon_f32() {
         check_fused::<f32>(make_neon, 1.0e-5);
     }
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn fused_avx_f64() {
-        if has_avx() {
+    fn fused_avx() {
+        if is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma") {
             check_fused::<f64>(make_avx, 1.0e-12);
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn fused_avx_f32() {
-        if has_avx() {
             check_fused::<f32>(make_avx, 1.0e-5);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn fused_sse_f64() {
+    fn fused_sse() {
         check_fused::<f64>(make_sse, 1.0e-12);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn fused_sse_f32() {
         check_fused::<f32>(make_sse, 1.0e-5);
     }
 }

@@ -284,30 +284,6 @@ macro_rules! fused_sample_methods {
     };
 }
 
-/// Turn the 2, 3 or 4 `nearest` points into a fixed-size array of sinc rows,
-/// and evaluate `$call` with it, wrapped in `Some`.
-/// Evaluates to `None` for any other number of points.
-macro_rules! with_rows {
-    ($sincs:expr, $nearest:expr, |$rows:ident| $call:expr) => {{
-        let row = |i: usize| &$sincs[$nearest[i].1 as usize][..];
-        match $nearest.len() {
-            2 => {
-                let $rows = [row(0), row(1)];
-                Some($call)
-            }
-            3 => {
-                let $rows = [row(0), row(1), row(2)];
-                Some($call)
-            }
-            4 => {
-                let $rows = [row(0), row(1), row(2), row(3)];
-                Some($call)
-            }
-            _ => None,
-        }
-    }};
-}
-
 /// The `SincInterpolator` methods that the SIMD interpolators share.
 /// Expects `self.sincs` and `self.length`, and a sample type `T` bound by the backend's
 /// sample trait `$sample`, which provides `accumulate_scaled_unsafe` and the fused-kernel methods.
