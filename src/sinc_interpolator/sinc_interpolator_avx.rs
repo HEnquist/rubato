@@ -10,79 +10,18 @@ use core::arch::x86_64::{
 };
 use core::arch::x86_64::{
     _mm256_add_pd, _mm256_fmadd_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
-    _mm256_setzero_pd, _mm256_storeu_pd, _mm_add_pd, _mm_hadd_pd, _mm_store_sd,
+    _mm256_setzero_pd, _mm256_storeu_pd, _mm_add_pd, _mm_hadd_pd,
 };
 use core::arch::x86_64::{
     _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps,
-    _mm256_setzero_ps, _mm256_storeu_ps, _mm_add_ps, _mm_hadd_ps, _mm_store_ss,
+    _mm256_setzero_ps, _mm256_storeu_ps, _mm_add_ps, _mm_hadd_ps,
 };
 use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Avx, CpuFeature::Fma];
 
-/// Runtime-length fallback with 4 accumulators; handles sinc lengths not in {64, 128, 256}.
-#[target_feature(enable = "avx", enable = "fma")]
-unsafe fn dot_avx_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm256_setzero_ps();
-    let mut acc1 = _mm256_setzero_ps();
-    let mut acc2 = _mm256_setzero_ps();
-    let mut acc3 = _mm256_setzero_ps();
-    let mut idx = 0;
-    for _ in 0..length / 32 {
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx)),      _mm256_loadu_ps(s.add(idx)),      acc0);
-        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 8)),  _mm256_loadu_ps(s.add(idx + 8)),  acc1);
-        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 16)), _mm256_loadu_ps(s.add(idx + 16)), acc2);
-        acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx + 24)), _mm256_loadu_ps(s.add(idx + 24)), acc3);
-        idx += 32;
-    }
-    for _ in 0..(length % 32) / 8 {
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(w.add(idx)), _mm256_loadu_ps(s.add(idx)), acc0);
-        idx += 8;
-    }
-    let acc = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
-    let acc_high = _mm256_extractf128_ps(acc, 1);
-    let acc_low = _mm_add_ps(acc_high, _mm256_castps256_ps128(acc));
-    let temp2 = _mm_hadd_ps(acc_low, acc_low);
-    let temp1 = _mm_hadd_ps(temp2, temp2);
-    let mut result = 0.0f32;
-    _mm_store_ss(&mut result, temp1);
-    result
-}
-
-/// Runtime-length fallback for f64; handles sinc lengths not in {64, 128, 256}.
-#[target_feature(enable = "avx", enable = "fma")]
-unsafe fn dot_avx_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm256_setzero_pd();
-    let mut acc1 = _mm256_setzero_pd();
-    let mut acc2 = _mm256_setzero_pd();
-    let mut acc3 = _mm256_setzero_pd();
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx)),      _mm256_loadu_pd(s.add(idx)),      acc0);
-        acc1 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 4)),  _mm256_loadu_pd(s.add(idx + 4)),  acc1);
-        acc2 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 8)),  _mm256_loadu_pd(s.add(idx + 8)),  acc2);
-        acc3 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx + 12)), _mm256_loadu_pd(s.add(idx + 12)), acc3);
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 4 {
-        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(w.add(idx)), _mm256_loadu_pd(s.add(idx)), acc0);
-        idx += 4;
-    }
-    let acc = _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3));
-    let acc_high = _mm256_extractf128_pd(acc, 1);
-    let temp2 = _mm_add_pd(acc_high, _mm256_castpd256_pd128(acc));
-    let temp1 = _mm_hadd_pd(temp2, temp2);
-    let mut result = 0.0f64;
-    _mm_store_sd(&mut result, temp1);
-    result
-}
-
-/// The AVX+FMA vector operations for the fused kernels.
+/// The AVX+FMA vector operations for the shared kernels.
 struct Avx;
 
 impl SimdOps<f32> for Avx {
@@ -181,65 +120,11 @@ pub trait AvxSample: Sized + Send {
 }
 
 impl AvxSample for f32 {
-    #[target_feature(enable = "avx", enable = "fma")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
-        let scale_vec = _mm256_set1_ps(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 8 {
-            let x = _mm256_loadu_ps(src.add(idx));
-            let y = _mm256_loadu_ps(dst.add(idx));
-            _mm256_storeu_ps(dst.add(idx), _mm256_fmadd_ps(scale_vec, x, y));
-            idx += 8;
-        }
-    }
-
-    #[target_feature(enable = "avx", enable = "fma")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f32],
-        index: usize,
-        sinc: &[f32],
-        length: usize,
-    ) -> f32 {
-        dot_avx_f32_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f32, Avx);
+    fused_sample_methods!(f32, Avx, dot_acc = 4);
 }
 
 impl AvxSample for f64 {
-    #[target_feature(enable = "avx", enable = "fma")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
-        let scale_vec = _mm256_set1_pd(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 4 {
-            let x = _mm256_loadu_pd(src.add(idx));
-            let y = _mm256_loadu_pd(dst.add(idx));
-            _mm256_storeu_pd(dst.add(idx), _mm256_fmadd_pd(scale_vec, x, y));
-            idx += 4;
-        }
-    }
-
-    #[target_feature(enable = "avx", enable = "fma")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f64],
-        index: usize,
-        sinc: &[f64],
-        length: usize,
-    ) -> f64 {
-        // Use the looped _dyn path for f64. The const-generic versions
-        // fully unroll the inner loop (~64–128 sequential FMAs for typical
-        // sinc lengths), which cannot benefit from the Loop Stream Detector
-        // and pays a larger μOp-cache delivery cost than the compact loop
-        // body. The _dyn variant has the same 4-accumulator structure but
-        // stays short enough for the LSD to replay at near-peak throughput.
-        dot_avx_f64_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f64, Avx);
+    fused_sample_methods!(f64, Avx, dot_acc = 4);
 }
 
 /// An AVX accelerated interpolator.

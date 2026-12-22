@@ -6,86 +6,14 @@ use crate::windows::WindowFunction;
 use crate::Sample;
 use core::arch::x86_64::{__m128, __m128d, _mm_cvtsd_f64, _mm_cvtss_f32};
 use core::arch::x86_64::{
-    _mm_add_pd, _mm_hadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_set1_pd, _mm_setzero_pd,
-    _mm_store_sd, _mm_storeu_pd,
+    _mm_add_pd, _mm_hadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_set1_pd, _mm_setzero_pd, _mm_storeu_pd,
 };
 use core::arch::x86_64::{
-    _mm_add_ps, _mm_hadd_ps, _mm_loadu_ps, _mm_mul_ps, _mm_set1_ps, _mm_setzero_ps,
-    _mm_store_ss, _mm_storeu_ps,
+    _mm_add_ps, _mm_hadd_ps, _mm_loadu_ps, _mm_mul_ps, _mm_set1_ps, _mm_setzero_ps, _mm_storeu_ps,
 };
 use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
-/// Runtime-length f32 fallback with 4 accumulators.
-#[target_feature(enable = "sse3")]
-unsafe fn dot_sse_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm_setzero_ps();
-    let mut acc1 = _mm_setzero_ps();
-    let mut acc2 = _mm_setzero_ps();
-    let mut acc3 = _mm_setzero_ps();
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)),      _mm_loadu_ps(s.add(idx))));
-        acc1 = _mm_add_ps(acc1, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 4)),  _mm_loadu_ps(s.add(idx + 4))));
-        acc2 = _mm_add_ps(acc2, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 8)),  _mm_loadu_ps(s.add(idx + 8))));
-        acc3 = _mm_add_ps(acc3, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 12)), _mm_loadu_ps(s.add(idx + 12))));
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 4 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)), _mm_loadu_ps(s.add(idx))));
-        idx += 4;
-    }
-    let temp4 = _mm_add_ps(_mm_add_ps(acc0, acc1), _mm_add_ps(acc2, acc3));
-    let temp2 = _mm_hadd_ps(temp4, temp4);
-    let temp1 = _mm_hadd_ps(temp2, temp2);
-    let mut result = 0.0f32;
-    _mm_store_ss(&mut result, temp1);
-    result
-}
-
-/// Runtime-length f64 with 8 accumulators; processes 16 f64 per iteration (16 iterations
-/// for the typical length=256), matching the trip count of dot_sse_f32_dyn and dot_avx_f64_dyn.
-#[target_feature(enable = "sse3")]
-unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm_setzero_pd();
-    let mut acc1 = _mm_setzero_pd();
-    let mut acc2 = _mm_setzero_pd();
-    let mut acc3 = _mm_setzero_pd();
-    let mut acc4 = _mm_setzero_pd();
-    let mut acc5 = _mm_setzero_pd();
-    let mut acc6 = _mm_setzero_pd();
-    let mut acc7 = _mm_setzero_pd();
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)),      _mm_loadu_pd(s.add(idx))));
-        acc1 = _mm_add_pd(acc1, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 2)),  _mm_loadu_pd(s.add(idx + 2))));
-        acc2 = _mm_add_pd(acc2, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 4)),  _mm_loadu_pd(s.add(idx + 4))));
-        acc3 = _mm_add_pd(acc3, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 6)),  _mm_loadu_pd(s.add(idx + 6))));
-        acc4 = _mm_add_pd(acc4, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 8)),  _mm_loadu_pd(s.add(idx + 8))));
-        acc5 = _mm_add_pd(acc5, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 10)), _mm_loadu_pd(s.add(idx + 10))));
-        acc6 = _mm_add_pd(acc6, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 12)), _mm_loadu_pd(s.add(idx + 12))));
-        acc7 = _mm_add_pd(acc7, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 14)), _mm_loadu_pd(s.add(idx + 14))));
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 2 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)), _mm_loadu_pd(s.add(idx))));
-        idx += 2;
-    }
-    let s01 = _mm_add_pd(acc0, acc1);
-    let s23 = _mm_add_pd(acc2, acc3);
-    let s45 = _mm_add_pd(acc4, acc5);
-    let s67 = _mm_add_pd(acc6, acc7);
-    let temp2 = _mm_hadd_pd(_mm_add_pd(s01, s23), _mm_add_pd(s45, s67));
-    let temp1 = _mm_hadd_pd(temp2, temp2);
-    let mut result = 0.0f64;
-    _mm_store_sd(&mut result, temp1);
-    result
-}
-
-/// The SSE3 vector operations for the fused kernels.
+/// The SSE3 vector operations for the shared kernels.
 struct Sse;
 
 impl SimdOps<f32> for Sse {
@@ -183,59 +111,11 @@ pub trait SseSample: Sized + Send {
 }
 
 impl SseSample for f32 {
-    #[target_feature(enable = "sse3")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
-        let scale_vec = _mm_set1_ps(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 4 {
-            let x = _mm_loadu_ps(src.add(idx));
-            let y = _mm_loadu_ps(dst.add(idx));
-            _mm_storeu_ps(dst.add(idx), _mm_add_ps(y, _mm_mul_ps(scale_vec, x)));
-            idx += 4;
-        }
-    }
-
-    #[target_feature(enable = "sse3")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f32],
-        index: usize,
-        sinc: &[f32],
-        length: usize,
-    ) -> f32 {
-        dot_sse_f32_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f32, Sse);
+    fused_sample_methods!(f32, Sse, dot_acc = 4);
 }
 
 impl SseSample for f64 {
-    #[target_feature(enable = "sse3")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
-        let scale_vec = _mm_set1_pd(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 2 {
-            let x = _mm_loadu_pd(src.add(idx));
-            let y = _mm_loadu_pd(dst.add(idx));
-            _mm_storeu_pd(dst.add(idx), _mm_add_pd(y, _mm_mul_pd(scale_vec, x)));
-            idx += 2;
-        }
-    }
-
-    #[target_feature(enable = "sse3")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f64],
-        index: usize,
-        sinc: &[f64],
-        length: usize,
-    ) -> f64 {
-        dot_sse_f64_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f64, Sse);
+    fused_sample_methods!(f64, Sse, dot_acc = 8);
 }
 
 /// A SSE accelerated interpolator.
