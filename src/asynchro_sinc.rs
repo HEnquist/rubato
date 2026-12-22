@@ -472,6 +472,23 @@ where
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
+        #[cfg(target_arch = "x86_64")]
+        if let AnyInterpolator::Avx(ref avx) = self.interpolator {
+            if let Some(new_idx) = avx.process_chunk(
+                self.interpolation,
+                idx,
+                nbr_frames,
+                channel_mask,
+                t_ratio,
+                t_ratio_increment,
+                wave_in,
+                wave_out,
+                output_offset,
+                &mut self.combined,
+            ) {
+                return new_idx;
+            }
+        }
         let mut t_ratio = t_ratio;
         let mut idx = idx;
         let interpolator_len = self.interpolator.nbr_points();
