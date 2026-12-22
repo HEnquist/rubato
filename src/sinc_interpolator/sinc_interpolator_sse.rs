@@ -1,9 +1,10 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
+use crate::sinc_interpolator::fused::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
-use core::arch::x86_64::{__m128, __m128d};
+use core::arch::x86_64::{__m128, __m128d, _mm_cvtsd_f64, _mm_cvtss_f32};
 use core::arch::x86_64::{
     _mm_add_pd, _mm_hadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_set1_pd, _mm_setzero_pd,
     _mm_store_sd, _mm_storeu_pd,
@@ -84,6 +85,74 @@ unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usiz
     result
 }
 
+/// The SSE3 vector operations for the fused kernels.
+struct Sse;
+
+impl SimdOps<f32> for Sse {
+    type V = __m128;
+    const LANES: usize = 4;
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn zero() -> __m128 { _mm_setzero_ps() }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn splat(value: f32) -> __m128 { _mm_set1_ps(value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn load(ptr: *const f32) -> __m128 { _mm_loadu_ps(ptr) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn store(ptr: *mut f32, value: __m128) { _mm_storeu_ps(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn add(a: __m128, b: __m128) -> __m128 { _mm_add_ps(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul(a: __m128, b: __m128) -> __m128 { _mm_mul_ps(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul_add(acc: __m128, a: __m128, b: __m128) -> __m128 { _mm_add_ps(acc, _mm_mul_ps(a, b)) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn hsum(value: __m128) -> f32 {
+        let sum2 = _mm_hadd_ps(value, value);
+        _mm_cvtss_f32(_mm_hadd_ps(sum2, sum2))
+    }
+}
+
+impl SimdOps<f64> for Sse {
+    type V = __m128d;
+    const LANES: usize = 2;
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn zero() -> __m128d { _mm_setzero_pd() }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn splat(value: f64) -> __m128d { _mm_set1_pd(value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn load(ptr: *const f64) -> __m128d { _mm_loadu_pd(ptr) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn store(ptr: *mut f64, value: __m128d) { _mm_storeu_pd(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn add(a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul(a: __m128d, b: __m128d) -> __m128d { _mm_mul_pd(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul_add(acc: __m128d, a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(acc, _mm_mul_pd(a, b)) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn hsum(value: __m128d) -> f64 { _mm_cvtsd_f64(_mm_hadd_pd(value, value)) }
+}
+
+// Both 1 and 4 accumulators measured slower than 2, with 4 running short of the
+// 16 vector registers.
+fused_kernels!(acc = 2, features = ["sse3"]);
+
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Sse3];
 
@@ -109,6 +178,8 @@ pub trait SseSample: Sized + Send {
     /// The caller must ensure that `out[..length]` and `input[..length]` are valid,
     /// and that `length` is a multiple of 8.
     unsafe fn accumulate_scaled_unsafe(out: &mut [Self], scale: Self, input: &[Self], length: usize);
+
+    fused_sample_decls!();
 }
 
 impl SseSample for f32 {
@@ -135,6 +206,8 @@ impl SseSample for f32 {
     ) -> f32 {
         dot_sse_f32_dyn(wave, index, sinc, length)
     }
+
+    fused_sample_methods!(f32, Sse);
 }
 
 impl SseSample for f64 {
@@ -161,6 +234,8 @@ impl SseSample for f64 {
     ) -> f64 {
         dot_sse_f64_dyn(wave, index, sinc, length)
     }
+
+    fused_sample_methods!(f64, Sse);
 }
 
 /// A SSE accelerated interpolator.
@@ -175,7 +250,7 @@ where
 
 impl<T> SincInterpolator<T> for SseInterpolator<T>
 where
-    T: SseSample,
+    T: SseSample + Copy,
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -209,39 +284,7 @@ where
         }
     }
 
-    fn make_combined_sinc(
-        &self,
-        nearest: &[(isize, isize)],
-        weights: &[T],
-        combined: &mut [T],
-    ) -> isize
-    where
-        T: crate::Sample,
-    {
-        debug_assert_eq!(
-            combined.len(),
-            self.length + 1,
-            "combined must be nbr_points()+1: the extra element holds any spillover \
-             from nearest points at the higher integer index"
-        );
-        let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
-        // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
-        unsafe {
-            std::ptr::write_bytes(combined.as_mut_ptr(), 0, combined.len());
-        }
-        for (n, &w) in nearest.iter().zip(weights.iter()) {
-            let shift = (n.0 - min_idx) as usize;
-            unsafe {
-                <T as SseSample>::accumulate_scaled_unsafe(
-                    &mut combined[shift..shift + self.length],
-                    w,
-                    &self.sincs[n.1 as usize],
-                    self.length,
-                );
-            }
-        }
-        min_idx
-    }
+    simd_interpolator_methods!(SseSample);
 }
 
 impl<T> SseInterpolator<T>
