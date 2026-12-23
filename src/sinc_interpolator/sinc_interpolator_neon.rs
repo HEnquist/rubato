@@ -1,6 +1,6 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
-use crate::sinc_interpolator::fused::SimdOps;
+use crate::sinc_interpolator::simd::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
@@ -77,7 +77,7 @@ impl SimdOps<f64> for Neon {
 }
 
 // NEON has 32 vector registers, room for 4 accumulators per output.
-fused_kernels!(acc = 4, features = ["neon"]);
+simd_kernels!(acc = 4, features = ["neon"]);
 
 /// Trait governing what can be done with an NeonSample.
 pub trait NeonSample: Sized + Send {
@@ -106,11 +106,11 @@ pub trait NeonSample: Sized + Send {
 }
 
 impl NeonSample for f32 {
-    fused_sample_methods!(f32, Neon, dot_acc = 4, features = ["neon"]);
+    simd_sample_methods!(f32, Neon, dot_acc = 4, features = ["neon"]);
 }
 
 impl NeonSample for f64 {
-    fused_sample_methods!(f64, Neon, dot_acc = 8, features = ["neon"]);
+    simd_sample_methods!(f64, Neon, dot_acc = 8, features = ["neon"]);
 }
 
 /// A NEON accelerated interpolator.

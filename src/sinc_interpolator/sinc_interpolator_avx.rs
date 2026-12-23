@@ -1,6 +1,6 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
-use crate::sinc_interpolator::fused::SimdOps;
+use crate::sinc_interpolator::simd::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
@@ -91,7 +91,7 @@ impl SimdOps<f64> for Avx {
 
 // Both 1 and 4 accumulators measured slower than 2, with 4 running short of the
 // 16 vector registers.
-fused_kernels!(acc = 2, features = ["avx", "fma"]);
+simd_kernels!(acc = 2, features = ["avx", "fma"]);
 
 /// Trait governing what can be done with an AvxSample.
 pub trait AvxSample: Sized + Send {
@@ -120,11 +120,11 @@ pub trait AvxSample: Sized + Send {
 }
 
 impl AvxSample for f32 {
-    fused_sample_methods!(f32, Avx, dot_acc = 4, features = ["avx", "fma"]);
+    simd_sample_methods!(f32, Avx, dot_acc = 4, features = ["avx", "fma"]);
 }
 
 impl AvxSample for f64 {
-    fused_sample_methods!(f64, Avx, dot_acc = 4, features = ["avx", "fma"]);
+    simd_sample_methods!(f64, Avx, dot_acc = 4, features = ["avx", "fma"]);
 }
 
 /// An AVX accelerated interpolator.

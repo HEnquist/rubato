@@ -1,6 +1,6 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
-use crate::sinc_interpolator::fused::SimdOps;
+use crate::sinc_interpolator::simd::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
@@ -79,7 +79,7 @@ impl SimdOps<f64> for Sse {
 
 // Both 1 and 4 accumulators measured slower than 2, with 4 running short of the
 // 16 vector registers.
-fused_kernels!(acc = 2, features = ["sse3"]);
+simd_kernels!(acc = 2, features = ["sse3"]);
 
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Sse3];
@@ -111,11 +111,11 @@ pub trait SseSample: Sized + Send {
 }
 
 impl SseSample for f32 {
-    fused_sample_methods!(f32, Sse, dot_acc = 4, features = ["sse3"]);
+    simd_sample_methods!(f32, Sse, dot_acc = 4, features = ["sse3"]);
 }
 
 impl SseSample for f64 {
-    fused_sample_methods!(f64, Sse, dot_acc = 8, features = ["sse3"]);
+    simd_sample_methods!(f64, Sse, dot_acc = 8, features = ["sse3"]);
 }
 
 /// A SSE accelerated interpolator.

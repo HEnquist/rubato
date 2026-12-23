@@ -8,7 +8,7 @@
 //!
 //! The kernels are written once, generic over [SimdOps].
 //! Each SIMD backend implements [SimdOps] for `f32` and `f64` on a marker type,
-//! and stamps out the kernels with `fused_kernels!` under its own target features.
+//! and stamps out the kernels with `simd_kernels!` under its own target features.
 
 /// The vector operations a SIMD backend provides for one sample type.
 ///
@@ -38,7 +38,7 @@ pub(crate) trait SimdOps<T> {
 ///
 /// Every kernel requires `length` to be a multiple of 8,
 /// and at least `length` valid values in every wave, row and output.
-macro_rules! fused_kernels {
+macro_rules! simd_kernels {
     (acc = $acc:expr, features = [$($feature:literal),+]) => {
         /// Number of vector accumulators per output in the fused kernels.
         const FUSED_ACC: usize = $acc;
@@ -54,7 +54,7 @@ macro_rules! fused_kernels {
             o: usize,
         ) -> [S::V; K]
         where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let mut f = [S::zero(); K];
             for k in 0..K {
@@ -74,7 +74,7 @@ macro_rules! fused_kernels {
         #[target_feature($(enable = $feature),+)]
         unsafe fn fused_sum<T, S, const K: usize>(acc: [S::V; K]) -> T
         where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let mut s = acc[0];
             for a in &acc[1..] {
@@ -88,7 +88,7 @@ macro_rules! fused_kernels {
         #[target_feature($(enable = $feature),+)]
         unsafe fn fused_splat<T: Copy, S, const N: usize>(weights: [T; N]) -> [S::V; N]
         where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let mut w = [S::zero(); N];
             for i in 0..N {
@@ -108,7 +108,7 @@ macro_rules! fused_kernels {
             length: usize,
         ) -> (T, T)
         where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let w = fused_splat::<T, S, N>(weights);
             let mut acc0 = [S::zero(); FUSED_ACC];
@@ -146,7 +146,7 @@ macro_rules! fused_kernels {
             length: usize,
         ) -> [T; N]
         where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let mut acc = [[S::zero(); K]; N];
             let step = K * S::LANES;
@@ -179,13 +179,13 @@ macro_rules! fused_kernels {
         /// Add `scale * input` to `out`.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_accumulate_scaled<T: Copy, S>(
+        unsafe fn accumulate_scaled<T: Copy, S>(
             out: &mut [T],
             scale: T,
             input: &[T],
             length: usize,
         ) where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let scale = S::splat(scale);
             let (src, dst) = (input.as_ptr(), out.as_mut_ptr());
@@ -206,7 +206,7 @@ macro_rules! fused_kernels {
             weights: [T; N],
             length: usize,
         ) where
-            S: $crate::sinc_interpolator::fused::SimdOps<T>,
+            S: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
             let w = fused_splat::<T, S, N>(weights);
             let step = FUSED_ACC * S::LANES;
@@ -277,7 +277,7 @@ macro_rules! fused_sample_decls {
 /// `get_sinc_dot_product_unsafe` and `accumulate_scaled_unsafe` are compiled with the target
 /// features `features`, which keeps them out of the resampler loop.
 /// Inlined there, they slowed the AVX resampler by up to 9%, the fused paths included.
-macro_rules! fused_sample_methods {
+macro_rules! simd_sample_methods {
     ($t:ty, $ops:ty, dot_acc = $k:expr, features = [$($feature:literal),+]) => {
         #[target_feature($(enable = $feature),+)]
         unsafe fn get_sinc_dot_product_unsafe(
@@ -292,7 +292,7 @@ macro_rules! fused_sample_methods {
 
         #[target_feature($(enable = $feature),+)]
         unsafe fn accumulate_scaled_unsafe(out: &mut [$t], scale: $t, input: &[$t], length: usize) {
-            fused_accumulate_scaled::<$t, $ops>(out, scale, input, length)
+            accumulate_scaled::<$t, $ops>(out, scale, input, length)
         }
 
         #[inline]
