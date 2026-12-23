@@ -17,7 +17,7 @@ use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 struct Sse;
 
 impl SimdOps<f32> for Sse {
-    type V = __m128;
+    type Vector = __m128;
     const LANES: usize = 4;
     #[inline]
     #[target_feature(enable = "sse3")]
@@ -49,7 +49,7 @@ impl SimdOps<f32> for Sse {
 }
 
 impl SimdOps<f64> for Sse {
-    type V = __m128d;
+    type Vector = __m128d;
     const LANES: usize = 2;
     #[inline]
     #[target_feature(enable = "sse3")]

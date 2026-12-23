@@ -18,19 +18,19 @@
 /// `load` and `store` also require `LANES` valid values at `ptr`.
 pub(crate) trait SimdOps<T> {
     /// The vector register type.
-    type V: Copy;
+    type Vector: Copy;
     /// The number of `T` values in one vector.
     const LANES: usize;
-    unsafe fn zero() -> Self::V;
-    unsafe fn splat(value: T) -> Self::V;
-    unsafe fn load(ptr: *const T) -> Self::V;
-    unsafe fn store(ptr: *mut T, value: Self::V);
-    unsafe fn add(a: Self::V, b: Self::V) -> Self::V;
-    unsafe fn mul(a: Self::V, b: Self::V) -> Self::V;
+    unsafe fn zero() -> Self::Vector;
+    unsafe fn splat(value: T) -> Self::Vector;
+    unsafe fn load(ptr: *const T) -> Self::Vector;
+    unsafe fn store(ptr: *mut T, value: Self::Vector);
+    unsafe fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector;
+    unsafe fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     /// `acc + a * b`, as a fused multiply-add where the backend has one.
-    unsafe fn mul_add(acc: Self::V, a: Self::V, b: Self::V) -> Self::V;
+    unsafe fn mul_add(acc: Self::Vector, a: Self::Vector, b: Self::Vector) -> Self::Vector;
     /// The sum of all lanes.
-    unsafe fn hsum(value: Self::V) -> T;
+    unsafe fn hsum(value: Self::Vector) -> T;
 }
 
 /// Define the shared kernels for a SIMD backend, compiled with the target features `features`,
@@ -43,135 +43,145 @@ macro_rules! simd_kernels {
         /// Number of vector accumulators per output in the fused kernels.
         const FUSED_ACC: usize = $acc;
 
-        /// Blend the `N` sinc `rows` with the splatted weights `w` into `K` consecutive vectors
-        /// starting at offset `o`. The `K` blends run in lockstep, which keeps more independent
-        /// operations in flight than finishing one blend before starting the next.
+        /// Blend the `ROWS` sinc `rows` with the splatted `weight_vecs` into `VECTORS`
+        /// consecutive vectors starting at `offset`. The `VECTORS` blends run in lockstep,
+        /// which keeps more independent operations in flight than finishing one blend
+        /// before starting the next.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_blend<T, S, const N: usize, const K: usize>(
-            rows: &[&[T]; N],
-            w: &[S::V; N],
-            o: usize,
-        ) -> [S::V; K]
+        unsafe fn fused_blend<T, Ops, const ROWS: usize, const VECTORS: usize>(
+            rows: &[&[T]; ROWS],
+            weight_vecs: &[Ops::Vector; ROWS],
+            offset: usize,
+        ) -> [Ops::Vector; VECTORS]
         where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let mut f = [S::zero(); K];
-            for k in 0..K {
-                f[k] = S::mul(w[0], S::load(rows[0].as_ptr().add(o + k * S::LANES)));
+            let mut blends = [Ops::zero(); VECTORS];
+            for vec_idx in 0..VECTORS {
+                let sinc = Ops::load(rows[0].as_ptr().add(offset + vec_idx * Ops::LANES));
+                blends[vec_idx] = Ops::mul(weight_vecs[0], sinc);
             }
-            for i in 1..N {
-                for k in 0..K {
-                    let r = S::load(rows[i].as_ptr().add(o + k * S::LANES));
-                    f[k] = S::mul_add(f[k], w[i], r);
+            for row_idx in 1..ROWS {
+                for vec_idx in 0..VECTORS {
+                    let sinc = Ops::load(rows[row_idx].as_ptr().add(offset + vec_idx * Ops::LANES));
+                    blends[vec_idx] = Ops::mul_add(blends[vec_idx], weight_vecs[row_idx], sinc);
                 }
             }
-            f
+            blends
         }
 
-        /// Add up `K` accumulators and sum the lanes.
+        /// Add up `ACCUMULATORS` accumulators and sum the lanes.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_sum<T, S, const K: usize>(acc: [S::V; K]) -> T
+        unsafe fn fused_sum<T, Ops, const ACCUMULATORS: usize>(
+            acc: [Ops::Vector; ACCUMULATORS],
+        ) -> T
         where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let mut s = acc[0];
-            for a in &acc[1..] {
-                s = S::add(s, *a);
+            let mut total = acc[0];
+            for part in &acc[1..] {
+                total = Ops::add(total, *part);
             }
-            S::hsum(s)
+            Ops::hsum(total)
         }
 
-        /// Splat each of the `N` weights into a vector.
+        /// Splat each of the `ROWS` weights into a vector.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_splat<T: Copy, S, const N: usize>(weights: [T; N]) -> [S::V; N]
+        unsafe fn fused_splat<T: Copy, Ops, const ROWS: usize>(
+            weights: [T; ROWS],
+        ) -> [Ops::Vector; ROWS]
         where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let mut w = [S::zero(); N];
-            for i in 0..N {
-                w[i] = S::splat(weights[i]);
+            let mut weight_vecs = [Ops::zero(); ROWS];
+            for row_idx in 0..ROWS {
+                weight_vecs[row_idx] = Ops::splat(weights[row_idx]);
             }
-            w
+            weight_vecs
         }
 
-        /// Blend the `N` sinc `rows` with `weights` and dot the blend with two waves.
+        /// Blend the `ROWS` sinc `rows` with `weights` and dot the blend with two waves.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_blended_dot_2ch<T: Copy, S, const N: usize>(
+        unsafe fn fused_blended_dot_2ch<T: Copy, Ops, const ROWS: usize>(
             wave0: &[T],
             wave1: &[T],
-            rows: [&[T]; N],
-            weights: [T; N],
+            rows: [&[T]; ROWS],
+            weights: [T; ROWS],
             length: usize,
         ) -> (T, T)
         where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let w = fused_splat::<T, S, N>(weights);
-            let mut acc0 = [S::zero(); FUSED_ACC];
-            let mut acc1 = [S::zero(); FUSED_ACC];
-            let step = FUSED_ACC * S::LANES;
-            let mut idx = 0;
+            let weight_vecs = fused_splat::<T, Ops, ROWS>(weights);
+            let mut acc0 = [Ops::zero(); FUSED_ACC];
+            let mut acc1 = [Ops::zero(); FUSED_ACC];
+            let step = FUSED_ACC * Ops::LANES;
+            let mut pos = 0;
             for _ in 0..length / step {
-                let f = fused_blend::<T, S, N, FUSED_ACC>(&rows, &w, idx);
-                for k in 0..FUSED_ACC {
-                    let o = idx + k * S::LANES;
-                    acc0[k] = S::mul_add(acc0[k], S::load(wave0.as_ptr().add(o)), f[k]);
-                    acc1[k] = S::mul_add(acc1[k], S::load(wave1.as_ptr().add(o)), f[k]);
+                let blends = fused_blend::<T, Ops, ROWS, FUSED_ACC>(&rows, &weight_vecs, pos);
+                for vec_idx in 0..FUSED_ACC {
+                    let offset = pos + vec_idx * Ops::LANES;
+                    let wave0_vec = Ops::load(wave0.as_ptr().add(offset));
+                    let wave1_vec = Ops::load(wave1.as_ptr().add(offset));
+                    acc0[vec_idx] = Ops::mul_add(acc0[vec_idx], wave0_vec, blends[vec_idx]);
+                    acc1[vec_idx] = Ops::mul_add(acc1[vec_idx], wave1_vec, blends[vec_idx]);
                 }
-                idx += step;
+                pos += step;
             }
-            for _ in 0..(length % step) / S::LANES {
-                let [f] = fused_blend::<T, S, N, 1>(&rows, &w, idx);
-                acc0[0] = S::mul_add(acc0[0], S::load(wave0.as_ptr().add(idx)), f);
-                acc1[0] = S::mul_add(acc1[0], S::load(wave1.as_ptr().add(idx)), f);
-                idx += S::LANES;
+            for _ in 0..(length % step) / Ops::LANES {
+                let [blend] = fused_blend::<T, Ops, ROWS, 1>(&rows, &weight_vecs, pos);
+                acc0[0] = Ops::mul_add(acc0[0], Ops::load(wave0.as_ptr().add(pos)), blend);
+                acc1[0] = Ops::mul_add(acc1[0], Ops::load(wave1.as_ptr().add(pos)), blend);
+                pos += Ops::LANES;
             }
             (
-                fused_sum::<T, S, FUSED_ACC>(acc0),
-                fused_sum::<T, S, FUSED_ACC>(acc1),
+                fused_sum::<T, Ops, FUSED_ACC>(acc0),
+                fused_sum::<T, Ops, FUSED_ACC>(acc1),
             )
         }
 
-        /// Dot `wave` with each of the `N` sinc `rows`, loading each part of the wave once,
-        /// with `K` vector accumulators per row.
+        /// Dot `wave` with each of the `ROWS` sinc `rows`, loading each part of the wave once,
+        /// with `ACCUMULATORS` vector accumulators per row.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_dot_products<T: Copy, S, const N: usize, const K: usize>(
+        unsafe fn fused_dot_products<T: Copy, Ops, const ROWS: usize, const ACCUMULATORS: usize>(
             wave: &[T],
-            rows: [&[T]; N],
+            rows: [&[T]; ROWS],
             length: usize,
-        ) -> [T; N]
+        ) -> [T; ROWS]
         where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let mut acc = [[S::zero(); K]; N];
-            let step = K * S::LANES;
-            let mut idx = 0;
+            let mut acc = [[Ops::zero(); ACCUMULATORS]; ROWS];
+            let step = ACCUMULATORS * Ops::LANES;
+            let mut pos = 0;
             for _ in 0..length / step {
-                for k in 0..K {
-                    let o = idx + k * S::LANES;
-                    let x = S::load(wave.as_ptr().add(o));
-                    for i in 0..N {
-                        acc[i][k] = S::mul_add(acc[i][k], x, S::load(rows[i].as_ptr().add(o)));
+                for vec_idx in 0..ACCUMULATORS {
+                    let offset = pos + vec_idx * Ops::LANES;
+                    let wave_vec = Ops::load(wave.as_ptr().add(offset));
+                    for row_idx in 0..ROWS {
+                        let sinc = Ops::load(rows[row_idx].as_ptr().add(offset));
+                        acc[row_idx][vec_idx] = Ops::mul_add(acc[row_idx][vec_idx], wave_vec, sinc);
                     }
                 }
-                idx += step;
+                pos += step;
             }
-            for _ in 0..(length % step) / S::LANES {
-                let x = S::load(wave.as_ptr().add(idx));
-                for i in 0..N {
-                    acc[i][0] = S::mul_add(acc[i][0], x, S::load(rows[i].as_ptr().add(idx)));
+            for _ in 0..(length % step) / Ops::LANES {
+                let wave_vec = Ops::load(wave.as_ptr().add(pos));
+                for row_idx in 0..ROWS {
+                    let sinc = Ops::load(rows[row_idx].as_ptr().add(pos));
+                    acc[row_idx][0] = Ops::mul_add(acc[row_idx][0], wave_vec, sinc);
                 }
-                idx += S::LANES;
+                pos += Ops::LANES;
             }
             // Any value will do to initialise `out`, every element is overwritten.
-            let mut out = [wave[0]; N];
-            for i in 0..N {
-                out[i] = fused_sum::<T, S, K>(acc[i]);
+            let mut out = [wave[0]; ROWS];
+            for row_idx in 0..ROWS {
+                out[row_idx] = fused_sum::<T, Ops, ACCUMULATORS>(acc[row_idx]);
             }
             out
         }
@@ -179,49 +189,49 @@ macro_rules! simd_kernels {
         /// Add `scale * input` to `out`.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn accumulate_scaled<T: Copy, S>(
+        unsafe fn accumulate_scaled<T: Copy, Ops>(
             out: &mut [T],
             scale: T,
             input: &[T],
             length: usize,
         ) where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let scale = S::splat(scale);
+            let scale = Ops::splat(scale);
             let (src, dst) = (input.as_ptr(), out.as_mut_ptr());
-            let mut idx = 0;
-            for _ in 0..length / S::LANES {
-                let sum = S::mul_add(S::load(dst.add(idx)), scale, S::load(src.add(idx)));
-                S::store(dst.add(idx), sum);
-                idx += S::LANES;
+            let mut pos = 0;
+            for _ in 0..length / Ops::LANES {
+                let sum = Ops::mul_add(Ops::load(dst.add(pos)), scale, Ops::load(src.add(pos)));
+                Ops::store(dst.add(pos), sum);
+                pos += Ops::LANES;
             }
         }
 
-        /// Write the blend of the `N` sinc `rows` with `weights` to `out`.
+        /// Write the blend of the `ROWS` sinc `rows` with `weights` to `out`.
         #[inline]
         #[target_feature($(enable = $feature),+)]
-        unsafe fn fused_blend_into<T: Copy, S, const N: usize>(
+        unsafe fn fused_blend_into<T: Copy, Ops, const ROWS: usize>(
             out: &mut [T],
-            rows: [&[T]; N],
-            weights: [T; N],
+            rows: [&[T]; ROWS],
+            weights: [T; ROWS],
             length: usize,
         ) where
-            S: $crate::sinc_interpolator::simd::SimdOps<T>,
+            Ops: $crate::sinc_interpolator::simd::SimdOps<T>,
         {
-            let w = fused_splat::<T, S, N>(weights);
-            let step = FUSED_ACC * S::LANES;
-            let mut idx = 0;
+            let weight_vecs = fused_splat::<T, Ops, ROWS>(weights);
+            let step = FUSED_ACC * Ops::LANES;
+            let mut pos = 0;
             for _ in 0..length / step {
-                let f = fused_blend::<T, S, N, FUSED_ACC>(&rows, &w, idx);
-                for k in 0..FUSED_ACC {
-                    S::store(out.as_mut_ptr().add(idx + k * S::LANES), f[k]);
+                let blends = fused_blend::<T, Ops, ROWS, FUSED_ACC>(&rows, &weight_vecs, pos);
+                for vec_idx in 0..FUSED_ACC {
+                    Ops::store(out.as_mut_ptr().add(pos + vec_idx * Ops::LANES), blends[vec_idx]);
                 }
-                idx += step;
+                pos += step;
             }
-            for _ in 0..(length % step) / S::LANES {
-                let [f] = fused_blend::<T, S, N, 1>(&rows, &w, idx);
-                S::store(out.as_mut_ptr().add(idx), f);
-                idx += S::LANES;
+            for _ in 0..(length % step) / Ops::LANES {
+                let [blend] = fused_blend::<T, Ops, ROWS, 1>(&rows, &weight_vecs, pos);
+                Ops::store(out.as_mut_ptr().add(pos), blend);
+                pos += Ops::LANES;
             }
         }
     };
@@ -230,99 +240,106 @@ macro_rules! simd_kernels {
 /// Declare the fused-kernel methods in a SIMD sample trait.
 macro_rules! fused_sample_decls {
     () => {
-        /// Blend the `N` sinc `rows` with `weights` and dot the result with two waves, in one pass.
+        /// Blend the `ROWS` sinc `rows` with `weights` and dot the result with two waves,
+        /// in one pass.
         ///
         /// # Safety
         ///
         /// The caller must ensure that `wave0`, `wave1` and every row hold at least `length`
         /// values, and that `length` is a multiple of 8.
-        unsafe fn blended_dot_2ch_unsafe<const N: usize>(
+        unsafe fn blended_dot_2ch_unsafe<const ROWS: usize>(
             wave0: &[Self],
             wave1: &[Self],
-            rows: [&[Self]; N],
-            weights: [Self; N],
+            rows: [&[Self]; ROWS],
+            weights: [Self; ROWS],
             length: usize,
         ) -> (Self, Self);
 
-        /// Dot `wave` with each of the `N` sinc `rows`, loading each part of the wave once.
+        /// Dot `wave` with each of the `ROWS` sinc `rows`, loading each part of the wave once.
         ///
         /// # Safety
         ///
         /// The caller must ensure that `wave` and every row hold at least `length` values,
         /// and that `length` is a multiple of 8.
-        unsafe fn dot_products_unsafe<const N: usize>(
+        unsafe fn dot_products_unsafe<const ROWS: usize>(
             wave: &[Self],
-            rows: [&[Self]; N],
+            rows: [&[Self]; ROWS],
             length: usize,
-        ) -> [Self; N];
+        ) -> [Self; ROWS];
 
-        /// Write the blend of the `N` sinc `rows` with `weights` to `out`.
+        /// Write the blend of the `ROWS` sinc `rows` with `weights` to `out`.
         ///
         /// # Safety
         ///
         /// The caller must ensure that `out` and every row hold at least `length` values,
         /// and that `length` is a multiple of 8.
-        unsafe fn blend_into_unsafe<const N: usize>(
+        unsafe fn blend_into_unsafe<const ROWS: usize>(
             out: &mut [Self],
-            rows: [&[Self]; N],
-            weights: [Self; N],
+            rows: [&[Self]; ROWS],
+            weights: [Self; ROWS],
             length: usize,
         );
     };
 }
 
-/// Implement the kernel methods of a SIMD sample trait for the sample type `$t`,
-/// with the vector operations of `$ops` and `$k` vector accumulators in the single dot product.
+/// Implement the kernel methods of a SIMD sample trait for the sample type `$float`,
+/// with the vector operations of `$ops` and `$dot_acc` vector accumulators in the single
+/// dot product.
 ///
 /// `get_sinc_dot_product_unsafe` and `accumulate_scaled_unsafe` are compiled with the target
 /// features `features`, which keeps them out of the resampler loop.
 /// Inlined there, they slowed the AVX resampler by up to 9%, the fused paths included.
 macro_rules! simd_sample_methods {
-    ($t:ty, $ops:ty, dot_acc = $k:expr, features = [$($feature:literal),+]) => {
+    ($float:ty, $ops:ty, dot_acc = $dot_acc:expr, features = [$($feature:literal),+]) => {
         #[target_feature($(enable = $feature),+)]
         unsafe fn get_sinc_dot_product_unsafe(
-            wave: &[$t],
+            wave: &[$float],
             index: usize,
-            sinc: &[$t],
+            sinc: &[$float],
             length: usize,
-        ) -> $t {
+        ) -> $float {
             let wave = &wave[index..index + length];
-            fused_dot_products::<$t, $ops, 1, $k>(wave, [sinc], length)[0]
+            fused_dot_products::<$float, $ops, 1, $dot_acc>(wave, [sinc], length)[0]
         }
 
         #[target_feature($(enable = $feature),+)]
-        unsafe fn accumulate_scaled_unsafe(out: &mut [$t], scale: $t, input: &[$t], length: usize) {
-            accumulate_scaled::<$t, $ops>(out, scale, input, length)
-        }
-
-        #[inline]
-        unsafe fn blended_dot_2ch_unsafe<const N: usize>(
-            wave0: &[$t],
-            wave1: &[$t],
-            rows: [&[$t]; N],
-            weights: [$t; N],
-            length: usize,
-        ) -> ($t, $t) {
-            fused_blended_dot_2ch::<$t, $ops, N>(wave0, wave1, rows, weights, length)
-        }
-
-        #[inline]
-        unsafe fn dot_products_unsafe<const N: usize>(
-            wave: &[$t],
-            rows: [&[$t]; N],
-            length: usize,
-        ) -> [$t; N] {
-            fused_dot_products::<$t, $ops, N, FUSED_ACC>(wave, rows, length)
-        }
-
-        #[inline]
-        unsafe fn blend_into_unsafe<const N: usize>(
-            out: &mut [$t],
-            rows: [&[$t]; N],
-            weights: [$t; N],
+        unsafe fn accumulate_scaled_unsafe(
+            out: &mut [$float],
+            scale: $float,
+            input: &[$float],
             length: usize,
         ) {
-            fused_blend_into::<$t, $ops, N>(out, rows, weights, length)
+            accumulate_scaled::<$float, $ops>(out, scale, input, length)
+        }
+
+        #[inline]
+        unsafe fn blended_dot_2ch_unsafe<const ROWS: usize>(
+            wave0: &[$float],
+            wave1: &[$float],
+            rows: [&[$float]; ROWS],
+            weights: [$float; ROWS],
+            length: usize,
+        ) -> ($float, $float) {
+            fused_blended_dot_2ch::<$float, $ops, ROWS>(wave0, wave1, rows, weights, length)
+        }
+
+        #[inline]
+        unsafe fn dot_products_unsafe<const ROWS: usize>(
+            wave: &[$float],
+            rows: [&[$float]; ROWS],
+            length: usize,
+        ) -> [$float; ROWS] {
+            fused_dot_products::<$float, $ops, ROWS, FUSED_ACC>(wave, rows, length)
+        }
+
+        #[inline]
+        unsafe fn blend_into_unsafe<const ROWS: usize>(
+            out: &mut [$float],
+            rows: [&[$float]; ROWS],
+            weights: [$float; ROWS],
+            length: usize,
+        ) {
+            fused_blend_into::<$float, $ops, ROWS>(out, rows, weights, length)
         }
     };
 }
@@ -352,26 +369,27 @@ macro_rules! simd_interpolator_methods {
             if nearest[nearest.len() - 1].0 == first {
                 // All points share one integer index: blend in one pass, nothing spills over.
                 let (out, last) = combined.split_at_mut(len);
-                let blended = with_blend_arrays!(self.sincs, nearest, weights, |rows, w| unsafe {
-                    <T as $sample>::blend_into_unsafe(out, rows, w, len)
-                });
+                let blended =
+                    with_blend_arrays!(self.sincs, nearest, weights, |rows, weights| unsafe {
+                        <T as $sample>::blend_into_unsafe(out, rows, weights, len)
+                    });
                 if blended.is_some() {
                     last[0] = T::zero();
                     return first;
                 }
             }
-            let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
+            let min_idx = nearest.iter().map(|point| point.0).min().unwrap();
             // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
             unsafe {
                 std::ptr::write_bytes(combined.as_mut_ptr(), 0, combined.len());
             }
-            for (n, &w) in nearest.iter().zip(weights.iter()) {
-                let shift = (n.0 - min_idx) as usize;
+            for (point, &weight) in nearest.iter().zip(weights.iter()) {
+                let shift = (point.0 - min_idx) as usize;
                 unsafe {
                     <T as $sample>::accumulate_scaled_unsafe(
                         &mut combined[shift..shift + len],
-                        w,
-                        &self.sincs[n.1 as usize],
+                        weight,
+                        &self.sincs[point.1 as usize],
                         len,
                     );
                 }
@@ -389,10 +407,10 @@ macro_rules! simd_interpolator_methods {
             weights: &[T],
         ) -> Option<(T, T)> {
             let len = self.length;
-            let w0 = &wave0[index..index + len];
-            let w1 = &wave1[index..index + len];
-            with_blend_arrays!(self.sincs, nearest, weights, |rows, w| unsafe {
-                <T as $sample>::blended_dot_2ch_unsafe(w0, w1, rows, w, len)
+            let wave0 = &wave0[index..index + len];
+            let wave1 = &wave1[index..index + len];
+            with_blend_arrays!(self.sincs, nearest, weights, |rows, weights| unsafe {
+                <T as $sample>::blended_dot_2ch_unsafe(wave0, wave1, rows, weights, len)
             })
         }
 

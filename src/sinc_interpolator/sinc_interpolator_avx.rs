@@ -25,7 +25,7 @@ static FEATURES: &[CpuFeature] = &[CpuFeature::Avx, CpuFeature::Fma];
 struct Avx;
 
 impl SimdOps<f32> for Avx {
-    type V = __m256;
+    type Vector = __m256;
     const LANES: usize = 8;
     #[inline]
     #[target_feature(enable = "avx", enable = "fma")]
@@ -58,7 +58,7 @@ impl SimdOps<f32> for Avx {
 }
 
 impl SimdOps<f64> for Avx {
-    type V = __m256d;
+    type Vector = __m256d;
     const LANES: usize = 4;
     #[inline]
     #[target_feature(enable = "avx", enable = "fma")]

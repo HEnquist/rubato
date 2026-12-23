@@ -19,7 +19,7 @@ static FEATURES: &[CpuFeature] = &[CpuFeature::Neon];
 struct Neon;
 
 impl SimdOps<f32> for Neon {
-    type V = float32x4_t;
+    type Vector = float32x4_t;
     const LANES: usize = 4;
     #[inline]
     #[target_feature(enable = "neon")]
@@ -48,7 +48,7 @@ impl SimdOps<f32> for Neon {
 }
 
 impl SimdOps<f64> for Neon {
-    type V = float64x2_t;
+    type Vector = float64x2_t;
     const LANES: usize = 2;
     #[inline]
     #[target_feature(enable = "neon")]
