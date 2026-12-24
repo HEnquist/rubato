@@ -587,7 +587,11 @@ where
         let size = match fixed {
             FixedAsync::Output => chunk_size as f64,
             FixedAsync::Input => {
-                chunk_size as f64 * resample_ratio_original * max_relative_ratio + 10.0
+                // Up to one step of input can be left from the previous chunk. When the ratio goes
+                // from its lowest to its highest value, that becomes this many output frames.
+                let max_leftover = max_relative_ratio * max_relative_ratio;
+                chunk_size as f64 * resample_ratio_original * max_relative_ratio
+                    + max_leftover.max(10.0)
             }
         };
         size_as_usize(size)
@@ -1695,6 +1699,37 @@ mod tests {
             }
         }
     }
+
+    /// A buffer allocated from `output_frames_max` must be enough also when the ratio is raised.
+    #[test_log::test(test_matrix(
+        [1, 64, 1000],
+        [0.1, 1.0, 2.0],
+        [1.1, 4.0, 20.0],
+        [false, true]
+    ))]
+    fn output_frames_max_is_enough(chunksize: usize, ratio: f64, max_rel: f64, ramp: bool) {
+        let mut resampler = Async::<f64>::new_sinc(
+            ratio,
+            max_rel,
+            &basic_params()
+                .sinc_len(256)
+                .interpolation(SincInterpolationType::Nearest),
+            chunksize,
+            1,
+            FixedAsync::Input,
+        )
+        .unwrap();
+        let input_data = vec![vec![0.0; chunksize]];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, chunksize).unwrap();
+        for call in 0..200 {
+            // Long enough at each ratio to go through all fractions of a step.
+            let rel = if call % 9 < 7 { 1.0 / max_rel } else { max_rel };
+            resampler.set_resample_ratio_relative(rel, ramp).unwrap();
+            assert!(resampler.output_frames_next() <= resampler.output_frames_max());
+            resampler.process(&input, None).unwrap();
+        }
+    }
+
     #[test]
     fn reject_non_finite_ratios() {
         use crate::ResamplerConstructionError;
