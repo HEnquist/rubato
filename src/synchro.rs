@@ -175,6 +175,9 @@ where
         for val in self.output_f[new_len..].iter_mut() {
             *val = Complex::zero();
         }
+        // The DC bin is real, but its imaginary part becomes NaN in the multiplication above
+        // if the input is not finite or overflows, and the inverse FFT rejects that.
+        self.output_f[0].im = T::zero();
         // IFFT result, store result and overlap.
         self.ifft
             .process_with_scratch(
@@ -884,5 +887,33 @@ mod tests {
         let mut resampler =
             Fft::<f64>::new_custom(44100, 48000, 1024, 2, 2, WindowFunction::Hann, fixed).unwrap();
         check_masked!(resampler);
+    }
+
+    /// Bad input gives a bad output chunk, but must not panic or affect later chunks.
+    #[test_log::test(test_matrix(
+        [f32::NAN, f32::INFINITY, f32::MAX],
+        [(44100, 48000), (48000, 44100), (48000, 48000)]
+    ))]
+    fn fft_non_finite_input(bad_value: f32, rates: (usize, usize)) {
+        let (input_rate, output_rate) = rates;
+        let mut resampler = Fft::<f32>::new_custom(
+            input_rate,
+            output_rate,
+            1024,
+            1,
+            1,
+            WindowFunction::Hann,
+            FixedSync::Both,
+        )
+        .unwrap();
+        let frames = resampler.input_frames_next();
+        let mut output = Vec::new();
+        // The overlap of the bad chunk ends up in the first chunk of silence.
+        for value in [bad_value, 0.0, 0.0] {
+            let input_data = vec![vec![value; frames]];
+            let input = SequentialSliceOfVecs::new(&input_data, 1, frames).unwrap();
+            output = resampler.process(&input, None).unwrap().take_data();
+        }
+        assert!(output.iter().all(|v| *v == 0.0));
     }
 }
