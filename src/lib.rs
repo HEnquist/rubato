@@ -351,8 +351,7 @@ where
             input_len, expected_output_len, frames_to_trim
         );
 
-        let next_nbr_input_frames = self.input_frames_next();
-        while frames_left > next_nbr_input_frames {
+        while frames_left > self.input_frames_next() {
             debug!("process, {} input frames left", frames_left);
             let (nbr_in, nbr_out) =
                 self.process_into_buffer(buffer_in, buffer_out, Some(&indexing))?;
@@ -658,15 +657,16 @@ pub(crate) fn validate_buffers<T>(
 
 #[cfg(test)]
 pub mod tests {
-    use crate::Resampler;
+    use crate::{Adjustable, Resampler};
     use crate::{
-        Async, FixedAsync, Indexing, ResampleError, SincInterpolationParameters,
+        Async, FixedAsync, Indexing, PolynomialDegree, ResampleError, SincInterpolationParameters,
         SincInterpolationType, Slip, WindowFunction,
     };
     #[cfg(feature = "fft_resampler")]
     use crate::{Fft, FixedSync};
     use audioadapter::Adapter;
     use audioadapter_buffers::direct::SequentialSliceOfVecs;
+    use audioadapter_buffers::owned::InterleavedOwned;
 
     fn test_sinc_resampler() -> Async<f64> {
         Async::<f64>::new_sinc(
@@ -919,6 +919,32 @@ pub mod tests {
                     expected
                 );
             }
+        }
+    }
+
+    // The needed input size can grow while the clip is processed, so the check for if there is
+    // enough input left for a full chunk must use the current value.
+    #[test_log::test]
+    fn process_all_with_growing_input_size() {
+        for input_len in (1000..5000).step_by(100) {
+            let mut resampler = Async::<f64>::new_poly(
+                1.0,
+                2.0,
+                PolynomialDegree::Cubic,
+                1024,
+                1,
+                FixedAsync::Output,
+            )
+            .unwrap();
+            // The first chunk ramps to the lower ratio, the ones after it need more input.
+            resampler.set_resample_ratio(0.5, true).unwrap();
+            let input_data = vec![vec![0.0f64; input_len]];
+            let input = SequentialSliceOfVecs::new(&input_data, 1, input_len).unwrap();
+            let output_len = resampler.process_all_needed_output_len(input_len);
+            let mut output = InterleavedOwned::<f64>::new(0.0, 1, output_len);
+            resampler
+                .process_all_into_buffer(&input, &mut output, input_len, None)
+                .unwrap();
         }
     }
 
