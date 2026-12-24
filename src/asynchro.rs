@@ -308,11 +308,18 @@ where
             fixed, resample_ratio, chunk_size, nbr_channels, parameters
         );
 
+        // With fewer sincs than this, the nearest points span too many input samples.
+        let min_oversampling_factor = match parameters.interpolation {
+            SincInterpolationType::Cubic | SincInterpolationType::Quadratic => 3,
+            SincInterpolationType::Linear => 2,
+            SincInterpolationType::Nearest => 1,
+        };
+
         let interpolator = make_interpolator(
             parameters.sinc_len,
             resample_ratio,
             parameters.f_cutoff,
-            parameters.oversampling_factor,
+            parameters.oversampling_factor.max(min_oversampling_factor),
             parameters.window,
         );
 
@@ -1695,6 +1702,43 @@ mod tests {
             }
         }
     }
+
+    #[test_log::test(test_matrix(
+        [0, 1, 2, 3, 4],
+        [
+            SincInterpolationType::Cubic,
+            SincInterpolationType::Quadratic,
+            SincInterpolationType::Linear,
+            SincInterpolationType::Nearest
+        ],
+        [1, 2, 3],
+        [FixedAsync::Input, FixedAsync::Output]
+    ))]
+    fn sinc_small_oversampling_factor(
+        factor: usize,
+        interpolation: SincInterpolationType,
+        channels: usize,
+        fixed: FixedAsync,
+    ) {
+        let params = basic_params()
+            .oversampling_factor(factor)
+            .interpolation(interpolation);
+        for ratio in [0.5, 48000.0 / 44100.0, 2.0] {
+            let mut resampler =
+                Async::<f64>::new_sinc(ratio, 1.0, &params, 256, channels, fixed).unwrap();
+            let mut output = Vec::new();
+            for _ in 0..10 {
+                let frames = resampler.input_frames_next();
+                let input_data = vec![vec![1.0; frames]; channels];
+                let input = SequentialSliceOfVecs::new(&input_data, channels, frames).unwrap();
+                output = resampler.process(&input, None).unwrap().take_data();
+            }
+            for value in output {
+                assert_abs_diff_eq!(value, 1.0, epsilon = 0.01);
+            }
+        }
+    }
+
     #[test]
     fn reject_non_finite_ratios() {
         use crate::ResamplerConstructionError;
