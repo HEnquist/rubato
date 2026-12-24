@@ -365,6 +365,7 @@ where
 {
     pub interpolator: AnyInterpolator<T>,
     pub interpolation: SincInterpolationType,
+    nbr_history: usize,
     // Pre-allocated buffer for the combined sinc (used by the >2 channel path).
     // Length is interpolator.nbr_points() + 1. 32-byte aligned so 256-bit AVX
     // loads on it never cross a cache line boundary.
@@ -378,11 +379,13 @@ where
     pub(crate) fn new(
         interpolator: AnyInterpolator<T>,
         interpolation: SincInterpolationType,
+        nbr_history: usize,
     ) -> Self {
         let len = interpolator.nbr_points() + 1;
         Self {
             interpolator,
             interpolation,
+            nbr_history,
             combined: AlignedBuf::zeroed(len),
         }
     }
@@ -409,7 +412,7 @@ where
         let min_idx = self
             .interpolator
             .make_combined_sinc(nearest, weights, &mut self.combined);
-        let base = (min_idx + 2 * interpolator_len as isize) as usize;
+        let base = (min_idx + self.nbr_history as isize) as usize;
         for (chan, active) in channel_mask.iter().enumerate() {
             if *active {
                 let buf = &wave_in[chan];
@@ -431,7 +434,6 @@ where
     fn process_direct_frame(
         &self,
         nearest: &[(isize, isize)],
-        interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
         wave_out: &mut dyn AdapterMut<T>,
@@ -447,7 +449,7 @@ where
                 for (ni, p) in nearest.iter().zip(points[..n].iter_mut()) {
                     *p = self.interpolator.get_sinc_interpolated(
                         buf,
-                        (ni.0 + 2 * interpolator_len as isize) as usize,
+                        (ni.0 + self.nbr_history as isize) as usize,
                         ni.1 as usize,
                     );
                 }
@@ -502,7 +504,6 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
                             wave_out,
@@ -537,7 +538,6 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
                             wave_out,
@@ -572,7 +572,6 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
                             wave_out,
@@ -595,7 +594,7 @@ where
                             let buf = &wave_in[chan];
                             point = self.interpolator.get_sinc_interpolated(
                                 buf,
-                                (nearest.0 + 2 * interpolator_len as isize) as usize,
+                                (nearest.0 + self.nbr_history as isize) as usize,
                                 nearest.1 as usize,
                             );
                             wave_out.write_sample(chan, frame + output_offset, &point);
@@ -609,6 +608,10 @@ where
 
     fn nbr_points(&self) -> usize {
         self.interpolator.nbr_points()
+    }
+
+    fn nbr_history(&self) -> usize {
+        self.nbr_history
     }
 
     fn init_last_index(&self) -> f64 {

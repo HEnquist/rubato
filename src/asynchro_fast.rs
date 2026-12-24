@@ -127,6 +127,7 @@ where
 pub(crate) struct InnerPoly<T> {
     pub _phantom: PhantomData<T>,
     pub interpolation: PolynomialDegree,
+    pub nbr_history: usize,
 }
 
 impl<T> InnerResampler<T> for InnerPoly<T>
@@ -144,12 +145,12 @@ where
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
-        let interpolator_len = self.nbr_points();
+        let nbr_history = self.nbr_history as isize;
         let mut t_ratio = t_ratio;
         let mut idx = idx;
         match self.interpolation {
             PolynomialDegree::Septic => {
-                for frame in 0..nbr_frames {
+                for frame in output_offset..output_offset + nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     let idx_floor = idx.floor();
                     let start_idx = idx_floor as isize - 3;
@@ -159,12 +160,12 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 8) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 8) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
-                                    frame + output_offset,
+                                    frame,
                                     &interp_septic(frac_offset, buf),
                                 );
                             }
@@ -173,7 +174,7 @@ where
                 }
             }
             PolynomialDegree::Quintic => {
-                for frame in 0..nbr_frames {
+                for frame in output_offset..output_offset + nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     let idx_floor = idx.floor();
                     let start_idx = idx_floor as isize - 2;
@@ -183,12 +184,12 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 6) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 6) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
-                                    frame + output_offset,
+                                    frame,
                                     &interp_quintic(frac_offset, buf),
                                 );
                             }
@@ -197,7 +198,7 @@ where
                 }
             }
             PolynomialDegree::Cubic => {
-                for frame in 0..nbr_frames {
+                for frame in output_offset..output_offset + nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     let idx_floor = idx.floor();
                     let start_idx = idx_floor as isize - 1;
@@ -207,12 +208,12 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 4) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 4) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
-                                    frame + output_offset,
+                                    frame,
                                     &interp_cubic(frac_offset, buf),
                                 );
                             }
@@ -221,7 +222,7 @@ where
                 }
             }
             PolynomialDegree::Linear => {
-                for frame in 0..nbr_frames {
+                for frame in output_offset..output_offset + nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     let idx_floor = idx.floor();
                     let start_idx = idx_floor as isize;
@@ -231,12 +232,12 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 2) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 2) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
-                                    frame + output_offset,
+                                    frame,
                                     &interp_lin(frac_offset, buf),
                                 );
                             }
@@ -245,16 +246,16 @@ where
                 }
             }
             PolynomialDegree::Nearest => {
-                for frame in 0..nbr_frames {
+                for frame in output_offset..output_offset + nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     let start_idx = idx.floor() as isize;
                     for (chan, active) in channel_mask.iter().enumerate() {
                         if *active {
                             unsafe {
-                                let point = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize,
-                                );
-                                wave_out.write_sample_unchecked(chan, frame + output_offset, point);
+                                let point = wave_in
+                                    .get_unchecked(chan)
+                                    .get_unchecked((start_idx + nbr_history) as usize);
+                                wave_out.write_sample_unchecked(chan, frame, point);
                             }
                         }
                     }
@@ -266,6 +267,10 @@ where
 
     fn nbr_points(&self) -> usize {
         self.interpolation.nbr_points()
+    }
+
+    fn nbr_history(&self) -> usize {
+        self.nbr_history
     }
 
     fn init_last_index(&self) -> f64 {
