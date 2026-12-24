@@ -1,6 +1,5 @@
 use audioadapter::{Adapter, AdapterMut};
 use std::fmt;
-use std::marker::PhantomData;
 
 use crate::asynchro_fast::{InnerPoly, PolynomialDegree};
 use crate::asynchro_sinc::{
@@ -227,10 +226,7 @@ where
         let channel_mask = vec![true; nbr_channels];
 
         let interpolator_len = interpolation_type.nbr_points();
-        let inner_resampler = InnerPoly {
-            interpolation: interpolation_type,
-            _phantom: PhantomData,
-        };
+        let inner_resampler = InnerPoly::new(interpolation_type);
 
         let last_index = inner_resampler.init_last_index();
         let needed_input_size = Self::calculate_input_size(

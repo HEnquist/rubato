@@ -1,7 +1,6 @@
 use crate::asynchro::{step_index, InnerResampler};
 use crate::Sample;
 use audioadapter::AdapterMut;
-use std::marker::PhantomData;
 
 macro_rules! t {
     // Shorter form of T::coerce(value)
@@ -124,9 +123,109 @@ where
     yvals[0] + x * (yvals[1] - yvals[0])
 }
 
+/// Number of frames to interpolate before writing them to the output.
+const BLOCK_SIZE: usize = 64;
+
 pub(crate) struct InnerPoly<T> {
-    pub _phantom: PhantomData<T>,
-    pub interpolation: PolynomialDegree,
+    interpolation: PolynomialDegree,
+    // Scratch space for one block of frames. The input samples are stored with one array for each
+    // interpolation point, to let the compiler vectorize the interpolation.
+    starts: [isize; BLOCK_SIZE],
+    fracs: [T; BLOCK_SIZE],
+    points: [[T; BLOCK_SIZE]; 8],
+    output: [T; BLOCK_SIZE],
+}
+
+impl<T> InnerPoly<T>
+where
+    T: Sample,
+{
+    pub(crate) fn new(interpolation: PolynomialDegree) -> Self {
+        Self {
+            interpolation,
+            starts: [0; BLOCK_SIZE],
+            fracs: [T::zero(); BLOCK_SIZE],
+            points: [[T::zero(); BLOCK_SIZE]; 8],
+            output: [T::zero(); BLOCK_SIZE],
+        }
+    }
+
+    /// Run the frame loop with `interpolate` on `N` points, where the first one is `before`
+    /// samples before the integer part of the position.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn process_frames<const N: usize>(
+        &mut self,
+        mut idx: f64,
+        nbr_frames: usize,
+        channel_mask: &[bool],
+        mut t_ratio: f64,
+        t_ratio_increment: f64,
+        wave_in: &[Vec<T>],
+        wave_out: &mut dyn AdapterMut<T>,
+        output_offset: usize,
+        before: isize,
+        interpolate: impl Fn(T, &[T]) -> T,
+    ) -> f64 {
+        let offset = 2 * N as isize - before;
+        for first_frame in (0..nbr_frames).step_by(BLOCK_SIZE) {
+            let block_len = BLOCK_SIZE.min(nbr_frames - first_frame);
+            let starts = &mut self.starts[..block_len];
+            (idx, t_ratio) = step_block(idx, t_ratio, t_ratio_increment, starts, &mut self.fracs);
+            for (chan, active) in channel_mask.iter().enumerate() {
+                if *active {
+                    for (n, start) in starts.iter().enumerate() {
+                        let start = (start + offset) as usize;
+                        let yvals =
+                            unsafe { wave_in.get_unchecked(chan).get_unchecked(start..start + N) };
+                        for (point, yval) in self.points.iter_mut().zip(yvals) {
+                            point[n] = *yval;
+                        }
+                    }
+                    #[allow(clippy::needless_range_loop)]
+                    for n in 0..block_len {
+                        let yvals: [T; N] = std::array::from_fn(|p| self.points[p][n]);
+                        self.output[n] = interpolate(self.fracs[n], &yvals);
+                    }
+                    wave_out.copy_from_slice_to_channel(
+                        chan,
+                        output_offset + first_frame,
+                        &self.output[..block_len],
+                    );
+                }
+            }
+        }
+        idx
+    }
+}
+
+/// Step one frame for each element of `starts`, and store the positions split into integer and
+/// fractional parts. Returns the updated `idx` and `t_ratio`.
+// Not inlined, since that makes the compiler keep `t_ratio` on the stack.
+#[inline(never)]
+fn step_block<T>(
+    mut idx: f64,
+    mut t_ratio: f64,
+    t_ratio_increment: f64,
+    starts: &mut [isize],
+    fracs: &mut [T],
+) -> (f64, f64)
+where
+    T: Sample,
+{
+    for (start, frac) in starts.iter_mut().zip(fracs) {
+        (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
+        *start = floor(idx);
+        *frac = t!(idx - *start as f64);
+    }
+    (idx, t_ratio)
+}
+
+/// Same as `x.floor() as isize`, which is a slow library call on x86_64 without SSE4.1.
+#[inline(always)]
+fn floor(x: f64) -> isize {
+    let truncated = x as isize;
+    truncated - (truncated as f64 > x) as isize
 }
 
 impl<T> InnerResampler<T> for InnerPoly<T>
@@ -144,124 +243,29 @@ where
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
-        let interpolator_len = self.nbr_points();
-        let mut t_ratio = t_ratio;
-        let mut idx = idx;
-        match self.interpolation {
-            PolynomialDegree::Septic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 3;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 8) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_septic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Quintic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 2;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 6) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_quintic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Cubic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 1;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 4) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_cubic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Linear => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 2) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_lin(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Nearest => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let start_idx = idx.floor() as isize;
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let point = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize,
-                                );
-                                wave_out.write_sample_unchecked(chan, frame + output_offset, point);
-                            }
-                        }
-                    }
-                }
-            }
+        macro_rules! process_frames {
+            ($nbr_points:literal, $before:literal, $interpolate:expr) => {
+                self.process_frames::<$nbr_points>(
+                    idx,
+                    nbr_frames,
+                    channel_mask,
+                    t_ratio,
+                    t_ratio_increment,
+                    wave_in,
+                    wave_out,
+                    output_offset,
+                    $before,
+                    $interpolate,
+                )
+            };
         }
-        idx
+        match self.interpolation {
+            PolynomialDegree::Septic => process_frames!(8, 3, interp_septic),
+            PolynomialDegree::Quintic => process_frames!(6, 2, interp_quintic),
+            PolynomialDegree::Cubic => process_frames!(4, 1, interp_cubic),
+            PolynomialDegree::Linear => process_frames!(2, 0, interp_lin),
+            PolynomialDegree::Nearest => process_frames!(1, 0, |_, yvals| yvals[0]),
+        }
     }
 
     fn nbr_points(&self) -> usize {
@@ -270,5 +274,71 @@ where
 
     fn init_last_index(&self) -> f64 {
         -(self.interpolation.nbr_points() as f64 / 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use audioadapter_buffers::owned::InterleavedOwned;
+    use test_case::test_matrix;
+
+    /// The block processing must give the same result as interpolating one frame at a time,
+    /// for numbers of frames around and above the block size.
+    #[test_matrix(
+        [
+            PolynomialDegree::Septic,
+            PolynomialDegree::Quintic,
+            PolynomialDegree::Cubic,
+            PolynomialDegree::Linear,
+            PolynomialDegree::Nearest
+        ],
+        [1, 63, 64, 65, 200]
+    )]
+    fn blocks_match_single_frames(degree: PolynomialDegree, nbr_frames: usize) {
+        let points = degree.nbr_points();
+        let wave: Vec<Vec<f32>> = (1..=3)
+            .map(|chan| (0..400).map(|n| ((n * n * chan) as f32).sin()).collect())
+            .collect();
+        let mask = [true, false, true];
+        let (offset, start_idx, start_ratio, increment) = (5, -(points as f64), 1.7, -0.004);
+        let mut output = InterleavedOwned::<f32>::new(9.0, 3, nbr_frames + 2 * offset);
+        let end_idx = InnerPoly::new(degree).process(
+            start_idx,
+            nbr_frames,
+            &mask,
+            start_ratio,
+            increment,
+            &wave,
+            &mut output,
+            offset,
+        );
+
+        let mut expected = vec![9.0f32; 3 * (nbr_frames + 2 * offset)];
+        let (mut idx, mut t_ratio) = (start_idx, start_ratio);
+        for frame in 0..nbr_frames {
+            (idx, t_ratio) = step_index(idx, t_ratio, increment);
+            let start = idx.floor() as isize + 2 * points as isize - (points as isize - 1) / 2;
+            let frac = (idx - idx.floor()) as f32;
+            for chan in [0, 2] {
+                let yvals = &wave[chan][start as usize..start as usize + points];
+                expected[3 * (frame + offset) + chan] = match degree {
+                    PolynomialDegree::Septic => interp_septic(frac, yvals),
+                    PolynomialDegree::Quintic => interp_quintic(frac, yvals),
+                    PolynomialDegree::Cubic => interp_cubic(frac, yvals),
+                    PolynomialDegree::Linear => interp_lin(frac, yvals),
+                    PolynomialDegree::Nearest => yvals[0],
+                };
+            }
+        }
+        assert_eq!(end_idx, idx);
+        assert_eq!(output.take_data(), expected);
+    }
+
+    #[test]
+    fn floor_matches_std() {
+        for x in [-2.0, -1.5, -1.0, -0.1, -1e-300, 0.0, 0.1, 1.0, 1.9, 1e15] {
+            assert_eq!(floor(x), x.floor() as isize);
+        }
     }
 }
