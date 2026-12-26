@@ -533,6 +533,8 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
   - Fix too small `output_frames_max` of `Async` with fixed input size, when
     `max_resample_ratio_relative` is larger than about 3.
   - Fix panic in `Fft` when the input contains NaN or infinity, or is large enough to overflow.
+  - Fix `process_all_into_buffer` failing for some clip lengths, when the needed input size grows
+    while processing the clip.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
