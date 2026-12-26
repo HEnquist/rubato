@@ -318,11 +318,18 @@ where
             fixed, resample_ratio, chunk_size, nbr_channels, parameters
         );
 
+        // With fewer sincs, the nearest points would span too many input frames.
+        let min_oversampling_factor = match parameters.interpolation {
+            SincInterpolationType::Cubic | SincInterpolationType::Quadratic => 3,
+            SincInterpolationType::Linear => 2,
+            SincInterpolationType::Nearest => 1,
+        };
+
         let interpolator = make_interpolator(
             parameters.sinc_len,
             resample_ratio,
             parameters.f_cutoff,
-            parameters.oversampling_factor,
+            parameters.oversampling_factor.max(min_oversampling_factor),
             parameters.window,
         );
 
@@ -1833,6 +1840,35 @@ mod tests {
         for (n, value) in output.iter().enumerate().skip(300) {
             let pos = (n + 1) as f64 * rate_in / rate_out - 64.0 + 1.0 / factor as f64;
             assert_abs_diff_eq!(*value, (omega * pos).sin(), epsilon = 1e-7);
+        }
+    }
+
+    #[test_log::test(test_matrix(
+        [0, 1, 2, 3],
+        [
+            SincInterpolationType::Cubic,
+            SincInterpolationType::Quadratic,
+            SincInterpolationType::Linear,
+            SincInterpolationType::Nearest
+        ],
+        [1, 3]
+    ))]
+    fn sinc_small_oversampling_factor(
+        factor: usize,
+        interpolation: SincInterpolationType,
+        channels: usize,
+    ) {
+        let params = basic_params()
+            .oversampling_factor(factor)
+            .interpolation(interpolation);
+        let mut resampler =
+            Async::<f64>::new_sinc(1.2, 1.0, &params, 1000, channels, FixedAsync::Input).unwrap();
+        let input_data = vec![vec![1.0; 1000]; channels];
+        let input = SequentialSliceOfVecs::new(&input_data, channels, 1000).unwrap();
+        resampler.process(&input, None).unwrap();
+        let output = resampler.process(&input, None).unwrap().take_data();
+        for value in output {
+            assert_abs_diff_eq!(value, 1.0, epsilon = 0.01);
         }
     }
 

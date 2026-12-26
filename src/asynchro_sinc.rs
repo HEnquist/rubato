@@ -44,6 +44,8 @@ pub struct SincInterpolationParameters {
     /// Only the points actually needed are calculated during processing
     /// so a larger number does not directly lead to higher CPU usage.
     /// A lower value helps in keeping the sincs in the CPU cache. Start at 128.
+    /// The value will be raised to the lowest one that works with the selected `interpolation`,
+    /// 3 for `Cubic` and `Quadratic`, 2 for `Linear` and 1 for `Nearest`.
     pub oversampling_factor: usize,
     /// Interpolation type, see `SincInterpolationType`
     pub interpolation: SincInterpolationType,
