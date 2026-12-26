@@ -625,7 +625,11 @@ where
         let size = match fixed {
             FixedAsync::Output => chunk_size as f64,
             FixedAsync::Input => {
-                chunk_size as f64 * resample_ratio_original * max_relative_ratio + 10.0
+                // Up to one step of input can be left from the previous chunk. If the ratio goes
+                // from its lowest to its highest value, this gives that many extra output frames.
+                let max_leftover = max_relative_ratio * max_relative_ratio;
+                chunk_size as f64 * resample_ratio_original * max_relative_ratio
+                    + (max_leftover + 1.0).max(10.0)
             }
         };
         size_as_usize(size)
@@ -1770,6 +1774,34 @@ mod tests {
         let input = SequentialSliceOfVecs::new(&input_data, 1, 1000).unwrap();
         for rel in [0.25, 4.0].repeat(2) {
             resampler.set_resample_ratio_relative(rel, false).unwrap();
+            resampler.process(&input, None).unwrap();
+        }
+    }
+
+    /// Raising the ratio must not give more output than `output_frames_max`.
+    #[test_log::test(test_matrix(
+        [1, 1000],
+        [0.1, 1.0],
+        [1.1, 4.0, 20.0],
+        [false, true]
+    ))]
+    fn output_frames_max_is_enough(chunk_size: usize, ratio: f64, max_rel: f64, ramp: bool) {
+        let mut resampler = Async::<f64>::new_poly(
+            ratio,
+            max_rel,
+            PolynomialDegree::Nearest,
+            chunk_size,
+            1,
+            FixedAsync::Input,
+        )
+        .unwrap();
+        let input_data = vec![vec![0.0; chunk_size]];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, chunk_size).unwrap();
+        for call in 0..200 {
+            // Mostly stay at the low ratio, to get different amounts of leftover input.
+            let rel = if call % 9 < 7 { 1.0 / max_rel } else { max_rel };
+            resampler.set_resample_ratio_relative(rel, ramp).unwrap();
+            assert!(resampler.output_frames_next() <= resampler.output_frames_max());
             resampler.process(&input, None).unwrap();
         }
     }

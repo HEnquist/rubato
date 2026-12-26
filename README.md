@@ -530,6 +530,8 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
   - Use raw pointer offsets for the SIMD loads and stores, instead of a reference to a single
     element, which is undefined behaviour under the Stacked Borrows model.
   - Fix `Async` with fixed input size reading outside its buffer after the ratio is raised.
+  - Fix too small `output_frames_max` of `Async` with fixed input size, when
+    `max_resample_ratio_relative` is larger than about 3.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
