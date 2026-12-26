@@ -399,6 +399,7 @@ where
         interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -409,7 +410,7 @@ where
         let min_idx = self
             .interpolator
             .make_combined_sinc(nearest, weights, &mut self.combined);
-        let base = (min_idx + 2 * interpolator_len as isize) as usize;
+        let base = (min_idx + nbr_history as isize) as usize;
         for (chan, active) in channel_mask.iter().enumerate() {
             if *active {
                 let buf = &wave_in[chan];
@@ -431,9 +432,9 @@ where
     fn process_direct_frame(
         &self,
         nearest: &[(isize, isize)],
-        interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -447,7 +448,7 @@ where
                 for (ni, p) in nearest.iter().zip(points[..n].iter_mut()) {
                     *p = self.interpolator.get_sinc_interpolated(
                         buf,
-                        (ni.0 + 2 * interpolator_len as isize) as usize,
+                        (ni.0 + nbr_history as isize) as usize,
                         ni.1 as usize,
                     );
                 }
@@ -469,6 +470,7 @@ where
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
@@ -495,6 +497,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -502,9 +505,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -530,6 +533,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -537,9 +541,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -565,6 +569,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -572,9 +577,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -595,7 +600,7 @@ where
                             let buf = &wave_in[chan];
                             point = self.interpolator.get_sinc_interpolated(
                                 buf,
-                                (nearest.0 + 2 * interpolator_len as isize) as usize,
+                                (nearest.0 + nbr_history as isize) as usize,
                                 nearest.1 as usize,
                             );
                             wave_out.write_sample(chan, frame + output_offset, &point);
