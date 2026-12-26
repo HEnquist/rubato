@@ -1806,6 +1806,36 @@ mod tests {
         }
     }
 
+    /// With these factors, every output sample is very close to an oversampled point.
+    #[test_log::test(test_matrix(
+        [(44100.0, 48000.0, 160), (48000.0, 44100.0, 147)],
+        [
+            SincInterpolationType::Cubic,
+            SincInterpolationType::Quadratic,
+            SincInterpolationType::Linear
+        ]
+    ))]
+    fn sinc_matched_oversampling_factor(
+        (rate_in, rate_out, factor): (f64, f64, usize),
+        interpolation: SincInterpolationType,
+    ) {
+        let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2)
+            .oversampling_factor(factor)
+            .interpolation(interpolation);
+        let mut resampler =
+            Async::<f64>::new_sinc(rate_out / rate_in, 1.0, &params, 4096, 1, FixedAsync::Input)
+                .unwrap();
+        let omega = 2.0 * std::f64::consts::PI * 5000.0 / rate_in;
+        let input_data = vec![(0..4096).map(|n| (omega * n as f64).sin()).collect()];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, 4096).unwrap();
+        let output = resampler.process(&input, None).unwrap().take_data();
+        // Skip the start, where the sinc is not yet filled with input.
+        for (n, value) in output.iter().enumerate().skip(300) {
+            let pos = (n + 1) as f64 * rate_in / rate_out - 64.0 + 1.0 / factor as f64;
+            assert_abs_diff_eq!(*value, (omega * pos).sin(), epsilon = 1e-7);
+        }
+    }
+
     #[test]
     fn reject_non_finite_ratios() {
         use crate::ResamplerConstructionError;

@@ -276,6 +276,16 @@ where
     ))
 }
 
+/// Get the fractional part of the subindex for time t.
+///
+/// This must round the same way as the `get_nearest_times_*` functions,
+/// or the fraction can end up belonging to the neighbouring point.
+#[inline]
+fn subindex_fraction(t: f64, factor: usize) -> f64 {
+    let subindex = (t - t.floor()) * factor as f64;
+    subindex - subindex.floor()
+}
+
 /// Perform cubic polynomial interpolation to get value at x.
 /// Input points are assumed to be at x = -1, 0, 1, 2.
 #[inline]
@@ -487,8 +497,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_4(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_cubic_weights(frac_offset);
                         self.process_combined_frame(
@@ -523,8 +532,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_3(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_quad_weights(frac_offset);
                         self.process_combined_frame(
@@ -559,8 +567,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_2(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_lin_weights(frac_offset);
                         self.process_combined_frame(
