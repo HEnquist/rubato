@@ -82,6 +82,44 @@ macro_rules! interpolator {
     }
 }
 
+/// Turn the 2, 3 or 4 `nearest` points into a fixed-size array of sinc rows,
+/// and evaluate `$call` with it, wrapped in `Some`.
+/// Evaluates to `None` for any other number of points.
+macro_rules! with_rows {
+    ($sincs:expr, $nearest:expr, |$rows:ident| $call:expr) => {{
+        let row = |i: usize| &$sincs[$nearest[i].1 as usize][..];
+        match $nearest.len() {
+            2 => {
+                let $rows = [row(0), row(1)];
+                Some($call)
+            }
+            3 => {
+                let $rows = [row(0), row(1), row(2)];
+                Some($call)
+            }
+            4 => {
+                let $rows = [row(0), row(1), row(2), row(3)];
+                Some($call)
+            }
+            _ => None,
+        }
+    }};
+}
+
+/// Like `with_rows!`, and also turn `weights` into a fixed-size array.
+macro_rules! with_blend_arrays {
+    ($sincs:expr, $nearest:expr, $weights:expr, |$rows:ident, $w:ident| $call:expr) => {
+        with_rows!($sincs, $nearest, |$rows| {
+            let $w = $weights.try_into().unwrap();
+            $call
+        })
+    };
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[macro_use]
+mod fused;
+
 interpolator! {
     #[cfg(target_arch = "x86_64")]
     mod sinc_interpolator_avx;
@@ -161,6 +199,18 @@ pub trait SincInterpolator<T>: Send {
             "combined must be nbr_points()+1: the extra element holds any spillover \
              from nearest points at the higher integer index"
         );
+        let first = nearest[0].0;
+        if nearest[nearest.len() - 1].0 == first {
+            // All points share one integer index: blend in one pass, nothing spills over.
+            let (out, last) = combined.split_at_mut(self.nbr_points());
+            let blended = with_blend_arrays!(self.get_sincs(), nearest, weights, |rows, w| {
+                blend_into_scalar(out, rows, w)
+            });
+            if blended.is_some() {
+                last[0] = T::zero();
+                return first;
+            }
+        }
         let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
         // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
         unsafe {
@@ -173,6 +223,52 @@ pub trait SincInterpolator<T>: Send {
             }
         }
         min_idx
+    }
+
+    /// Dot two waves, both starting at `index`, with the blend of the sincs in `nearest`
+    /// weighted by `weights`. All points in `nearest` must share the same integer index.
+    ///
+    /// Returns `None` if the interpolator has no fused implementation,
+    /// and the caller then falls back to the separate primitives.
+    #[inline]
+    fn blended_dot_2ch(
+        &self,
+        _wave0: &[T],
+        _wave1: &[T],
+        _index: usize,
+        _nearest: &[(isize, isize)],
+        _weights: &[T],
+    ) -> Option<(T, T)> {
+        None
+    }
+
+    /// Dot one wave starting at `index` with each of the sincs in `nearest`,
+    /// and write one result per point to `out`.
+    /// All points in `nearest` must share the same integer index.
+    ///
+    /// Returns `false` if the interpolator has no fused implementation,
+    /// and the caller then falls back to one [SincInterpolator::get_sinc_interpolated] per point.
+    #[inline]
+    fn dot_products_1ch(
+        &self,
+        _wave: &[T],
+        _index: usize,
+        _nearest: &[(isize, isize)],
+        _out: &mut [T],
+    ) -> bool {
+        false
+    }
+}
+
+/// Plain-Rust blend of the `N` sinc `rows` with `weights`, written to `out`.
+fn blend_into_scalar<T: Sample, const N: usize>(out: &mut [T], rows: [&[T]; N], weights: [T; N]) {
+    for (o, &r) in out.iter_mut().zip(rows[0]) {
+        *o = weights[0] * r;
+    }
+    for i in 1..N {
+        for (o, &r) in out.iter_mut().zip(rows[i]) {
+            *o += weights[i] * r;
+        }
     }
 }
 
@@ -253,6 +349,67 @@ where
     {
         dispatch!(self, make_combined_sinc(nearest, weights, combined))
     }
+
+    #[inline]
+    fn blended_dot_2ch(
+        &self,
+        wave0: &[T],
+        wave1: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        weights: &[T],
+    ) -> Option<(T, T)> {
+        dispatch!(self, blended_dot_2ch(wave0, wave1, index, nearest, weights))
+    }
+
+    #[inline]
+    fn dot_products_1ch(
+        &self,
+        wave: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        out: &mut [T],
+    ) -> bool {
+        dispatch!(self, dot_products_1ch(wave, index, nearest, out))
+    }
+}
+
+/// Plain-Rust fused blend and two-channel dot product.
+/// The sincs are blended one tile at a time into a small stack buffer,
+/// then both waves are dotted with the tile using 8 accumulators each,
+/// like [ScalarInterpolator::get_sinc_dot_product].
+fn blended_dot_2ch_scalar<T: Sample, const N: usize>(
+    wave0: &[T],
+    wave1: &[T],
+    rows: [&[T]; N],
+    weights: [T; N],
+) -> (T, T) {
+    const TILE: usize = 64;
+    let len = wave0.len();
+    let mut acc0 = [T::zero(); 8];
+    let mut acc1 = [T::zero(); 8];
+    let mut tile = [T::zero(); TILE];
+    for start in (0..len).step_by(TILE) {
+        let end = len.min(start + TILE);
+        let f = &mut tile[..end - start];
+        for (fk, &r) in f.iter_mut().zip(&rows[0][start..end]) {
+            *fk = weights[0] * r;
+        }
+        for i in 1..N {
+            for (fk, &r) in f.iter_mut().zip(&rows[i][start..end]) {
+                *fk += weights[i] * r;
+            }
+        }
+        for (wave, acc) in [(wave0, &mut acc0), (wave1, &mut acc1)] {
+            for (fc, wc) in f.chunks_exact(8).zip(wave[start..end].chunks_exact(8)) {
+                for j in 0..8 {
+                    acc[j] += wc[j] * fc[j];
+                }
+            }
+        }
+    }
+    let sum = |acc: [T; 8]| acc.into_iter().fold(T::zero(), |s, a| s + a);
+    (sum(acc0), sum(acc1))
 }
 
 /// A plain scalar interpolator.
@@ -303,6 +460,21 @@ where
 
     fn nbr_sincs(&self) -> usize {
         self.nbr_sincs
+    }
+
+    fn blended_dot_2ch(
+        &self,
+        wave0: &[T],
+        wave1: &[T],
+        index: usize,
+        nearest: &[(isize, isize)],
+        weights: &[T],
+    ) -> Option<(T, T)> {
+        let len = self.length;
+        let (w0, w1) = (&wave0[index..index + len], &wave1[index..index + len]);
+        with_blend_arrays!(self.sincs, nearest, weights, |rows, w| {
+            blended_dot_2ch_scalar(w0, w1, rows, w)
+        })
     }
 }
 

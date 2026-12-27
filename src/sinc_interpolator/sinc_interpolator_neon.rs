@@ -1,14 +1,17 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
+use crate::sinc_interpolator::fused::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
 use core::arch::aarch64::{float32x4_t, float64x2_t};
 use core::arch::aarch64::{
-    vadd_f32, vaddq_f32, vfmaq_f32, vget_high_f32, vget_low_f32, vld1q_f32, vmovq_n_f32,
-    vst1_f32, vst1q_f32,
+    vadd_f32, vaddq_f32, vaddvq_f32, vfmaq_f32, vget_high_f32, vget_low_f32, vld1q_f32,
+    vmovq_n_f32, vmulq_f32, vst1_f32, vst1q_f32,
 };
-use core::arch::aarch64::{vaddq_f64, vfmaq_f64, vld1q_f64, vmovq_n_f64, vst1q_f64};
+use core::arch::aarch64::{
+    vaddq_f64, vaddvq_f64, vfmaq_f64, vld1q_f64, vmovq_n_f64, vmulq_f64, vst1q_f64,
+};
 
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Neon];
@@ -92,6 +95,70 @@ unsafe fn dot_neon_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usi
     values[0] + values[1]
 }
 
+/// The NEON vector operations for the fused kernels.
+struct Neon;
+
+impl SimdOps<f32> for Neon {
+    type V = float32x4_t;
+    const LANES: usize = 4;
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn zero() -> float32x4_t { vmovq_n_f32(0.0) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn splat(value: f32) -> float32x4_t { vmovq_n_f32(value) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn load(ptr: *const f32) -> float32x4_t { vld1q_f32(ptr) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn store(ptr: *mut f32, value: float32x4_t) { vst1q_f32(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn add(a: float32x4_t, b: float32x4_t) -> float32x4_t { vaddq_f32(a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn mul(a: float32x4_t, b: float32x4_t) -> float32x4_t { vmulq_f32(a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn mul_add(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t { vfmaq_f32(acc, a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn hsum(value: float32x4_t) -> f32 { vaddvq_f32(value) }
+}
+
+impl SimdOps<f64> for Neon {
+    type V = float64x2_t;
+    const LANES: usize = 2;
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn zero() -> float64x2_t { vmovq_n_f64(0.0) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn splat(value: f64) -> float64x2_t { vmovq_n_f64(value) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn load(ptr: *const f64) -> float64x2_t { vld1q_f64(ptr) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn store(ptr: *mut f64, value: float64x2_t) { vst1q_f64(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn add(a: float64x2_t, b: float64x2_t) -> float64x2_t { vaddq_f64(a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn mul(a: float64x2_t, b: float64x2_t) -> float64x2_t { vmulq_f64(a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn mul_add(acc: float64x2_t, a: float64x2_t, b: float64x2_t) -> float64x2_t { vfmaq_f64(acc, a, b) }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn hsum(value: float64x2_t) -> f64 { vaddvq_f64(value) }
+}
+
+// NEON has 32 vector registers, room for 4 accumulators per output.
+fused_kernels!(acc = 4, features = ["neon"]);
+
 /// Trait governing what can be done with an NeonSample.
 pub trait NeonSample: Sized + Send {
     /// Compute the dot product of `wave[index..]` with `sinc` using NEON instructions.
@@ -114,6 +181,8 @@ pub trait NeonSample: Sized + Send {
     /// The caller must ensure that `out[..length]` and `input[..length]` are valid,
     /// and that `length` is a multiple of 8.
     unsafe fn accumulate_scaled_unsafe(out: &mut [Self], scale: Self, input: &[Self], length: usize);
+
+    fused_sample_decls!();
 }
 
 impl NeonSample for f32 {
@@ -140,6 +209,8 @@ impl NeonSample for f32 {
     ) -> f32 {
         dot_neon_f32_dyn(wave, index, sinc, length)
     }
+
+    fused_sample_methods!(f32, Neon);
 }
 
 impl NeonSample for f64 {
@@ -166,6 +237,8 @@ impl NeonSample for f64 {
     ) -> f64 {
         dot_neon_f64_dyn(wave, index, sinc, length)
     }
+
+    fused_sample_methods!(f64, Neon);
 }
 
 /// A NEON accelerated interpolator.
@@ -180,7 +253,7 @@ where
 
 impl<T> SincInterpolator<T> for NeonInterpolator<T>
 where
-    T: NeonSample,
+    T: NeonSample + Copy,
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -218,39 +291,7 @@ where
         }
     }
 
-    fn make_combined_sinc(
-        &self,
-        nearest: &[(isize, isize)],
-        weights: &[T],
-        combined: &mut [T],
-    ) -> isize
-    where
-        T: crate::Sample,
-    {
-        debug_assert_eq!(
-            combined.len(),
-            self.length + 1,
-            "combined must be nbr_points()+1: the extra element holds any spillover \
-             from nearest points at the higher integer index"
-        );
-        let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
-        // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
-        unsafe {
-            std::ptr::write_bytes(combined.as_mut_ptr(), 0, combined.len());
-        }
-        for (n, &w) in nearest.iter().zip(weights.iter()) {
-            let shift = (n.0 - min_idx) as usize;
-            unsafe {
-                T::accumulate_scaled_unsafe(
-                    &mut combined[shift..shift + self.length],
-                    w,
-                    &self.sincs[n.1 as usize],
-                    self.length,
-                );
-            }
-        }
-        min_idx
-    }
+    simd_interpolator_methods!(NeonSample);
 }
 
 impl<T> NeonInterpolator<T>

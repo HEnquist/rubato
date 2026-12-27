@@ -76,6 +76,15 @@ mod bench_asyncro {
     bench_async_resampler!(
         f32,
         ScalarInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_scalar_quadratic_32,
+        "sinc async scalar quadratic f32",
+        AnyInterpolator::Scalar,
+        infallible
+    );
+    bench_async_resampler!(
+        f32,
+        ScalarInterpolator,
         SincInterpolationType::Linear,
         bench_sinc_async_scalar_linear_32,
         "sinc async scalar linear  f32",
@@ -97,6 +106,15 @@ mod bench_asyncro {
         SincInterpolationType::Cubic,
         bench_sinc_async_scalar_cubic_64,
         "sinc async scalar cubic   f64",
+        AnyInterpolator::Scalar,
+        infallible
+    );
+    bench_async_resampler!(
+        f64,
+        ScalarInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_scalar_quadratic_64,
+        "sinc async scalar quadratic f64",
         AnyInterpolator::Scalar,
         infallible
     );
@@ -132,6 +150,15 @@ mod bench_asyncro {
     bench_async_resampler!(
         f32,
         SseInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_sse_quadratic_32,
+        "sinc async sse quadratic f32",
+        AnyInterpolator::Sse
+    );
+    #[cfg(target_arch = "x86_64")]
+    bench_async_resampler!(
+        f32,
+        SseInterpolator,
         SincInterpolationType::Linear,
         bench_sinc_async_sse_linear_32,
         "sinc async sse linear f32",
@@ -153,6 +180,15 @@ mod bench_asyncro {
         SincInterpolationType::Cubic,
         bench_sinc_async_sse_cubic_64,
         "sinc async sse cubic f64",
+        AnyInterpolator::Sse
+    );
+    #[cfg(target_arch = "x86_64")]
+    bench_async_resampler!(
+        f64,
+        SseInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_sse_quadratic_64,
+        "sinc async sse quadratic f64",
         AnyInterpolator::Sse
     );
     #[cfg(target_arch = "x86_64")]
@@ -187,6 +223,15 @@ mod bench_asyncro {
     bench_async_resampler!(
         f32,
         AvxInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_avx_quadratic_32,
+        "sinc async avx quadratic f32",
+        AnyInterpolator::Avx
+    );
+    #[cfg(target_arch = "x86_64")]
+    bench_async_resampler!(
+        f32,
+        AvxInterpolator,
         SincInterpolationType::Linear,
         bench_sinc_async_avx_linear_32,
         "sinc async avx linear f32",
@@ -208,6 +253,15 @@ mod bench_asyncro {
         SincInterpolationType::Cubic,
         bench_sinc_async_avx_cubic_64,
         "sinc async avx cubic f64",
+        AnyInterpolator::Avx
+    );
+    #[cfg(target_arch = "x86_64")]
+    bench_async_resampler!(
+        f64,
+        AvxInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_avx_quadratic_64,
+        "sinc async avx quadratic f64",
         AnyInterpolator::Avx
     );
     #[cfg(target_arch = "x86_64")]
@@ -242,6 +296,15 @@ mod bench_asyncro {
     bench_async_resampler!(
         f32,
         NeonInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_neon_quadratic_32,
+        "sinc async neon quadratic f32",
+        AnyInterpolator::Neon
+    );
+    #[cfg(target_arch = "aarch64")]
+    bench_async_resampler!(
+        f32,
+        NeonInterpolator,
         SincInterpolationType::Linear,
         bench_sinc_async_neon_linear_32,
         "sinc async neon linear f32",
@@ -263,6 +326,15 @@ mod bench_asyncro {
         SincInterpolationType::Cubic,
         bench_sinc_async_neon_cubic_64,
         "sinc async neon cubic f64",
+        AnyInterpolator::Neon
+    );
+    #[cfg(target_arch = "aarch64")]
+    bench_async_resampler!(
+        f64,
+        NeonInterpolator,
+        SincInterpolationType::Quadratic,
+        bench_sinc_async_neon_quadratic_64,
+        "sinc async neon quadratic f64",
         AnyInterpolator::Neon
     );
     #[cfg(target_arch = "aarch64")]
@@ -393,21 +465,27 @@ mod bench_asyncro {
         bench_poly_async_linear_64,
         bench_poly_async_nearest_64,
         bench_sinc_async_scalar_cubic_32,
+        bench_sinc_async_scalar_quadratic_32,
         bench_sinc_async_scalar_linear_32,
         bench_sinc_async_scalar_nearest_32,
         bench_sinc_async_scalar_cubic_64,
+        bench_sinc_async_scalar_quadratic_64,
         bench_sinc_async_scalar_linear_64,
         bench_sinc_async_scalar_nearest_64,
         bench_sinc_async_sse_cubic_32,
+        bench_sinc_async_sse_quadratic_32,
         bench_sinc_async_sse_linear_32,
         bench_sinc_async_sse_nearest_32,
         bench_sinc_async_sse_cubic_64,
+        bench_sinc_async_sse_quadratic_64,
         bench_sinc_async_sse_linear_64,
         bench_sinc_async_sse_nearest_64,
         bench_sinc_async_avx_cubic_32,
+        bench_sinc_async_avx_quadratic_32,
         bench_sinc_async_avx_linear_32,
         bench_sinc_async_avx_nearest_32,
         bench_sinc_async_avx_cubic_64,
+        bench_sinc_async_avx_quadratic_64,
         bench_sinc_async_avx_linear_64,
         bench_sinc_async_avx_nearest_64,
     );
@@ -426,15 +504,19 @@ mod bench_asyncro {
         bench_poly_async_linear_64,
         bench_poly_async_nearest_64,
         bench_sinc_async_scalar_cubic_32,
+        bench_sinc_async_scalar_quadratic_32,
         bench_sinc_async_scalar_linear_32,
         bench_sinc_async_scalar_nearest_32,
         bench_sinc_async_scalar_cubic_64,
+        bench_sinc_async_scalar_quadratic_64,
         bench_sinc_async_scalar_linear_64,
         bench_sinc_async_scalar_nearest_64,
         bench_sinc_async_neon_cubic_32,
+        bench_sinc_async_neon_quadratic_32,
         bench_sinc_async_neon_linear_32,
         bench_sinc_async_neon_nearest_32,
         bench_sinc_async_neon_cubic_64,
+        bench_sinc_async_neon_quadratic_64,
         bench_sinc_async_neon_linear_64,
         bench_sinc_async_neon_nearest_64,
     );
@@ -453,9 +535,11 @@ mod bench_asyncro {
         bench_poly_async_linear_64,
         bench_poly_async_nearest_64,
         bench_sinc_async_scalar_cubic_32,
+        bench_sinc_async_scalar_quadratic_32,
         bench_sinc_async_scalar_linear_32,
         bench_sinc_async_scalar_nearest_32,
         bench_sinc_async_scalar_cubic_64,
+        bench_sinc_async_scalar_quadratic_64,
         bench_sinc_async_scalar_linear_64,
         bench_sinc_async_scalar_nearest_64,
     );

@@ -539,6 +539,9 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
     matched to the resample ratio, such as 160 for 44.1 kHz to 48 kHz.
   - Fix panics in the `Async` sinc resampler when `oversampling_factor` is too small for the
     interpolation type, by raising it to the lowest usable value.
+  - Faster asynchronous sinc resampling with cubic, quadratic and linear interpolation,
+    using the new `SincInterpolator` methods `blended_dot_2ch` and `dot_products_1ch`
+    that do several steps in one pass.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side
