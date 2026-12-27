@@ -141,10 +141,11 @@ where
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
-        let interpolator_len = self.nbr_points();
+        let nbr_history = nbr_history as isize;
         let mut t_ratio = t_ratio;
         let mut idx = idx;
         match self.interpolation {
@@ -159,8 +160,8 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 8) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 8) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
@@ -183,8 +184,8 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 6) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 6) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
@@ -207,8 +208,8 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 4) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 4) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
@@ -231,8 +232,8 @@ where
                         if *active {
                             unsafe {
                                 let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 2) as usize,
+                                    (start_idx + nbr_history) as usize
+                                        ..(start_idx + nbr_history + 2) as usize,
                                 );
                                 wave_out.write_sample_unchecked(
                                     chan,
@@ -251,9 +252,9 @@ where
                     for (chan, active) in channel_mask.iter().enumerate() {
                         if *active {
                             unsafe {
-                                let point = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize,
-                                );
+                                let point = wave_in
+                                    .get_unchecked(chan)
+                                    .get_unchecked((start_idx + nbr_history) as usize);
                                 wave_out.write_sample_unchecked(chan, frame + output_offset, point);
                             }
                         }

@@ -44,6 +44,8 @@ pub struct SincInterpolationParameters {
     /// Only the points actually needed are calculated during processing
     /// so a larger number does not directly lead to higher CPU usage.
     /// A lower value helps in keeping the sincs in the CPU cache. Start at 128.
+    /// The value will be raised to the lowest one that works with the selected `interpolation`,
+    /// 3 for `Cubic` and `Quadratic`, 2 for `Linear` and 1 for `Nearest`.
     pub oversampling_factor: usize,
     /// Interpolation type, see `SincInterpolationType`
     pub interpolation: SincInterpolationType,
@@ -276,6 +278,16 @@ where
     ))
 }
 
+/// Get the fractional part of the subindex for time t.
+///
+/// This must round the same way as the `get_nearest_times_*` functions,
+/// or the fraction can end up belonging to the neighbouring point.
+#[inline]
+fn subindex_fraction(t: f64, factor: usize) -> f64 {
+    let subindex = (t - t.floor()) * factor as f64;
+    subindex - subindex.floor()
+}
+
 /// Perform cubic polynomial interpolation to get value at x.
 /// Input points are assumed to be at x = -1, 0, 1, 2.
 #[inline]
@@ -399,6 +411,7 @@ where
         interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -409,7 +422,7 @@ where
         let min_idx = self
             .interpolator
             .make_combined_sinc(nearest, weights, &mut self.combined);
-        let base = (min_idx + 2 * interpolator_len as isize) as usize;
+        let base = (min_idx + nbr_history as isize) as usize;
         for (chan, active) in channel_mask.iter().enumerate() {
             if *active {
                 let buf = &wave_in[chan];
@@ -431,9 +444,9 @@ where
     fn process_direct_frame(
         &self,
         nearest: &[(isize, isize)],
-        interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -447,7 +460,7 @@ where
                 for (ni, p) in nearest.iter().zip(points[..n].iter_mut()) {
                     *p = self.interpolator.get_sinc_interpolated(
                         buf,
-                        (ni.0 + 2 * interpolator_len as isize) as usize,
+                        (ni.0 + nbr_history as isize) as usize,
                         ni.1 as usize,
                     );
                 }
@@ -469,6 +482,7 @@ where
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
@@ -485,8 +499,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_4(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_cubic_weights(frac_offset);
                         self.process_combined_frame(
@@ -495,6 +508,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -502,9 +516,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -520,8 +534,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_3(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_quad_weights(frac_offset);
                         self.process_combined_frame(
@@ -530,6 +543,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -537,9 +551,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -555,8 +569,7 @@ where
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     get_nearest_times_2(idx, oversampling_factor as isize, &mut nearest);
-                    let frac_offset = t!(idx * oversampling_factor as f64
-                        - (idx * oversampling_factor as f64).floor());
+                    let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
                     if use_combined {
                         let weights = interp_lin_weights(frac_offset);
                         self.process_combined_frame(
@@ -565,6 +578,7 @@ where
                             interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -572,9 +586,9 @@ where
                     } else {
                         self.process_direct_frame(
                             &nearest,
-                            interpolator_len,
                             channel_mask,
                             wave_in,
+                            nbr_history,
                             wave_out,
                             frame,
                             output_offset,
@@ -595,7 +609,7 @@ where
                             let buf = &wave_in[chan];
                             point = self.interpolator.get_sinc_interpolated(
                                 buf,
-                                (nearest.0 + 2 * interpolator_len as isize) as usize,
+                                (nearest.0 + nbr_history as isize) as usize,
                                 nearest.1 as usize,
                             );
                             wave_out.write_sample(chan, frame + output_offset, &point);
