@@ -175,6 +175,9 @@ where
         for val in self.output_f[new_len..].iter_mut() {
             *val = Complex::zero();
         }
+        // The inverse FFT requires a real DC bin, but the filter multiplication
+        // gives it a NaN imaginary part when the input is not finite or overflows.
+        self.output_f[0].im = T::zero();
         // IFFT result, store result and overlap.
         self.ifft
             .process_with_scratch(
@@ -884,5 +887,22 @@ mod tests {
         let mut resampler =
             Fft::<f64>::new_custom(44100, 48000, 1024, 2, 2, WindowFunction::Hann, fixed).unwrap();
         check_masked!(resampler);
+    }
+
+    /// Bad input must not panic, or affect more than the overlap into the next chunk.
+    #[test_log::test(test_matrix(
+        [f32::NAN, f32::INFINITY, f32::MAX],
+        [(44100, 48000), (48000, 44100), (48000, 48000)]
+    ))]
+    fn fft_non_finite_input(bad_value: f32, (rate_in, rate_out): (usize, usize)) {
+        let mut resampler = Fft::<f32>::new(rate_in, rate_out, 1024, 1, FixedSync::Both).unwrap();
+        let frames = resampler.input_frames_next();
+        let mut output = Vec::new();
+        for value in [bad_value, 0.0, 0.0] {
+            let input_data = vec![vec![value; frames]];
+            let input = SequentialSliceOfVecs::new(&input_data, 1, frames).unwrap();
+            output = resampler.process(&input, None).unwrap().take_data();
+        }
+        assert!(output.iter().all(|value| *value == 0.0));
     }
 }

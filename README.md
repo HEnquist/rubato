@@ -529,6 +529,16 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
     A `sinc` shorter than `nbr_points()` was read out of bounds, now it panics.
   - Use raw pointer offsets for the SIMD loads and stores, instead of a reference to a single
     element, which is undefined behaviour under the Stacked Borrows model.
+  - Fix `Async` with fixed input size reading outside its buffer after the ratio is raised.
+  - Fix too small `output_frames_max` of `Async` with fixed input size, when
+    `max_resample_ratio_relative` is larger than about 3.
+  - Fix panic in `Fft` when the input contains NaN or infinity, or is large enough to overflow.
+  - Fix `process_all_into_buffer` failing for some clip lengths, when the needed input size grows
+    while processing the clip.
+  - Fix occasional bad samples from the `Async` sinc resampler, when `oversampling_factor` is
+    matched to the resample ratio, such as 160 for 44.1 kHz to 48 kHz.
+  - Fix panics in the `Async` sinc resampler when `oversampling_factor` is too small for the
+    interpolation type, by raising it to the lowest usable value.
   - Faster asynchronous sinc resampling with cubic, quadratic and linear interpolation,
     using the new `SincInterpolator` methods `blended_dot_2ch` and `dot_products_1ch`
     that do several steps in one pass.

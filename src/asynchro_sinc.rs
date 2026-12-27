@@ -44,6 +44,8 @@ pub struct SincInterpolationParameters {
     /// Only the points actually needed are calculated during processing
     /// so a larger number does not directly lead to higher CPU usage.
     /// A lower value helps in keeping the sincs in the CPU cache. Start at 128.
+    /// The value will be raised to the lowest one that works with the selected `interpolation`,
+    /// 3 for `Cubic` and `Quadratic`, 2 for `Linear` and 1 for `Nearest`.
     pub oversampling_factor: usize,
     /// Interpolation type, see `SincInterpolationType`
     pub interpolation: SincInterpolationType,
@@ -276,6 +278,16 @@ where
     ))
 }
 
+/// Get the fractional part of the subindex for time t.
+///
+/// This must round the same way as the `get_nearest_times_*` functions,
+/// or the fraction can end up belonging to the neighbouring point.
+#[inline]
+fn subindex_fraction(t: f64, factor: usize) -> f64 {
+    let subindex = (t - t.floor()) * factor as f64;
+    subindex - subindex.floor()
+}
+
 /// Perform cubic polynomial interpolation to get value at x.
 /// Input points are assumed to be at x = -1, 0, 1, 2.
 #[inline]
@@ -399,6 +411,7 @@ where
         interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -409,7 +422,7 @@ where
         let min_idx = self
             .interpolator
             .make_combined_sinc(nearest, weights, &mut self.combined);
-        let base = (min_idx + 2 * interpolator_len as isize) as usize;
+        let base = (min_idx + nbr_history as isize) as usize;
         for (chan, active) in channel_mask.iter().enumerate() {
             if *active {
                 let buf = &wave_in[chan];
@@ -485,9 +498,9 @@ where
     fn process_direct_frame<const N: usize>(
         &self,
         nearest: &[(isize, isize); N],
-        interpolator_len: usize,
         channel_mask: &[bool],
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         frame: usize,
         output_offset: usize,
@@ -500,7 +513,7 @@ where
                 for (ni, p) in nearest.iter().zip(points.iter_mut()) {
                     *p = self.interpolator.get_sinc_interpolated(
                         buf,
-                        (ni.0 + 2 * interpolator_len as isize) as usize,
+                        (ni.0 + nbr_history as isize) as usize,
                         ni.1 as usize,
                     );
                 }
@@ -525,6 +538,7 @@ where
         mut t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
         combined_from: usize,
@@ -550,11 +564,10 @@ where
         for frame in 0..nbr_frames {
             (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
             get_nearest(idx, oversampling_factor as isize, &mut nearest);
-            let frac_offset =
-                t!(idx * oversampling_factor as f64 - (idx * oversampling_factor as f64).floor());
+            let frac_offset = t!(subindex_fraction(idx, oversampling_factor));
             let first = nearest[0].0;
             if nearest[N - 1].0 == first {
-                let base = (first + 2 * interpolator_len as isize) as usize;
+                let base = (first + nbr_history as isize) as usize;
                 let done = match fused {
                     FusedChannels::One(chan) => self.process_fused_1ch_frame(
                         &nearest,
@@ -591,6 +604,7 @@ where
                     interpolator_len,
                     channel_mask,
                     wave_in,
+                    nbr_history,
                     wave_out,
                     frame,
                     output_offset,
@@ -598,9 +612,9 @@ where
             } else {
                 self.process_direct_frame(
                     &nearest,
-                    interpolator_len,
                     channel_mask,
                     wave_in,
+                    nbr_history,
                     wave_out,
                     frame,
                     output_offset,
@@ -635,6 +649,7 @@ where
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
@@ -647,6 +662,7 @@ where
                 t_ratio,
                 t_ratio_increment,
                 wave_in,
+                nbr_history,
                 wave_out,
                 output_offset,
                 2,
@@ -662,6 +678,7 @@ where
                 t_ratio,
                 t_ratio_increment,
                 wave_in,
+                nbr_history,
                 wave_out,
                 output_offset,
                 3,
@@ -677,6 +694,7 @@ where
                 t_ratio,
                 t_ratio_increment,
                 wave_in,
+                nbr_history,
                 wave_out,
                 output_offset,
                 3,
@@ -687,7 +705,6 @@ where
             SincInterpolationType::Nearest => {
                 let mut t_ratio = t_ratio;
                 let mut idx = idx;
-                let interpolator_len = self.interpolator.nbr_points();
                 let oversampling_factor = self.interpolator.nbr_sincs();
                 let mut point;
                 let mut nearest;
@@ -699,7 +716,7 @@ where
                             let buf = &wave_in[chan];
                             point = self.interpolator.get_sinc_interpolated(
                                 buf,
-                                (nearest.0 + 2 * interpolator_len as isize) as usize,
+                                (nearest.0 + nbr_history as isize) as usize,
                                 nearest.1 as usize,
                             );
                             wave_out.write_sample(chan, frame + output_offset, &point);
@@ -838,8 +855,17 @@ mod tests {
                         let mut out = InterleavedOwned::new(T::zero(), channels, nbr_frames);
                         let start = inner.init_last_index();
                         let ratio = 44100.0 / 96000.0;
-                        let end =
-                            inner.process(start, nbr_frames, mask, ratio, 0.0, &wave, &mut out, 0);
+                        let end = inner.process(
+                            start,
+                            nbr_frames,
+                            mask,
+                            ratio,
+                            0.0,
+                            &wave,
+                            2 * sinc_len,
+                            &mut out,
+                            0,
+                        );
                         (end, out)
                     };
                     let (end, fused) = run(make(sinc_len, os, f_cutoff, window), mask);

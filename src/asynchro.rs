@@ -38,6 +38,7 @@ pub trait InnerResampler<T>: Send {
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64;
@@ -109,6 +110,8 @@ pub struct Async<T> {
     resample_ratio_original: f64,
     target_ratio: f64,
     max_relative_ratio: f64,
+    /// Number of old frames kept in front of the new ones in `buffer`.
+    nbr_history: usize,
     buffer: Vec<Vec<T>>,
     inner_resampler: Box<dyn InnerResampler<T>>,
     channel_mask: Vec<bool>,
@@ -250,6 +253,12 @@ where
             &fixed,
         );
 
+        let nbr_history = Self::calculate_history_size(
+            resample_ratio,
+            max_resample_ratio_relative,
+            interpolator_len,
+            &fixed,
+        );
         let buffer_len = Self::calculate_max_input_size(
             chunk_size,
             resample_ratio,
@@ -257,7 +266,7 @@ where
             interpolator_len,
             &fixed,
         )
-        .saturating_add(2 * interpolator_len);
+        .saturating_add(nbr_history);
         let buffer = vec![vec![T::zero(); buffer_len]; nbr_channels];
 
         Ok(Async {
@@ -272,6 +281,7 @@ where
             resample_ratio_original: resample_ratio,
             target_ratio: resample_ratio,
             max_relative_ratio: max_resample_ratio_relative,
+            nbr_history,
             buffer,
             inner_resampler: Box::new(inner_resampler),
             channel_mask,
@@ -308,11 +318,18 @@ where
             fixed, resample_ratio, chunk_size, nbr_channels, parameters
         );
 
+        // With fewer sincs, the nearest points would span too many input frames.
+        let min_oversampling_factor = match parameters.interpolation {
+            SincInterpolationType::Cubic | SincInterpolationType::Quadratic => 3,
+            SincInterpolationType::Linear => 2,
+            SincInterpolationType::Nearest => 1,
+        };
+
         let interpolator = make_interpolator(
             parameters.sinc_len,
             resample_ratio,
             parameters.f_cutoff,
-            parameters.oversampling_factor,
+            parameters.oversampling_factor.max(min_oversampling_factor),
             parameters.window,
         );
 
@@ -411,6 +428,12 @@ where
             &fixed,
         );
 
+        let nbr_history = Self::calculate_history_size(
+            resample_ratio,
+            max_resample_ratio_relative,
+            interpolator_len,
+            &fixed,
+        );
         let buffer_len = Self::calculate_max_input_size(
             chunk_size,
             resample_ratio,
@@ -418,7 +441,7 @@ where
             interpolator_len,
             &fixed,
         )
-        .saturating_add(2 * interpolator_len);
+        .saturating_add(nbr_history);
 
         let buffer = vec![vec![T::zero(); buffer_len]; nbr_channels];
 
@@ -436,6 +459,7 @@ where
             resample_ratio_original: resample_ratio,
             target_ratio: resample_ratio,
             max_relative_ratio: max_resample_ratio_relative,
+            nbr_history,
             inner_resampler: Box::new(inner_resampler),
             buffer,
             channel_mask,
@@ -560,6 +584,27 @@ where
         }
     }
 
+    /// Get the number of old frames to keep between calls.
+    ///
+    /// With fixed input, up to one step of input can be left when a chunk ends.
+    /// If the ratio is then raised, the first step of the next chunk is shorter,
+    /// and starts further back by up to the difference between the longest and shortest steps.
+    fn calculate_history_size(
+        resample_ratio_original: f64,
+        max_relative_ratio: f64,
+        interpolator_len: usize,
+        fixed: &FixedAsync,
+    ) -> usize {
+        let max_step_change = match fixed {
+            FixedAsync::Input => {
+                (max_relative_ratio - 1.0 / max_relative_ratio) / resample_ratio_original
+            }
+            FixedAsync::Output => 0.0,
+        };
+        // Add one frame as margin for rounding errors.
+        size_as_usize(max_step_change.ceil() + 1.0).saturating_add(2 * interpolator_len)
+    }
+
     fn calculate_max_input_size(
         chunk_size: usize,
         resample_ratio_original: f64,
@@ -587,7 +632,11 @@ where
         let size = match fixed {
             FixedAsync::Output => chunk_size as f64,
             FixedAsync::Input => {
-                chunk_size as f64 * resample_ratio_original * max_relative_ratio + 10.0
+                // Up to one step of input can be left from the previous chunk. If the ratio goes
+                // from its lowest to its highest value, this gives that many extra output frames.
+                let max_leftover = max_relative_ratio * max_relative_ratio;
+                chunk_size as f64 * resample_ratio_original * max_relative_ratio
+                    + (max_leftover + 1.0).max(10.0)
             }
         };
         size_as_usize(size)
@@ -667,7 +716,7 @@ where
             self.needed_output_size + output_offset,
         )?;
 
-        let interpolator_len = self.inner_resampler.nbr_points();
+        let nbr_history = self.nbr_history;
 
         let t_ratio = 1.0 / self.resample_ratio;
 
@@ -680,20 +729,19 @@ where
         // Update buffer with new data.
         for buf in self.buffer.iter_mut() {
             buf.copy_within(
-                self.current_buffer_fill..self.current_buffer_fill + 2 * interpolator_len,
+                self.current_buffer_fill..self.current_buffer_fill + nbr_history,
                 0,
             );
         }
 
         for (chan, active) in self.channel_mask.iter().enumerate() {
             if *active {
-                let slice = &mut self.buffer[chan]
-                    [2 * interpolator_len..2 * interpolator_len + frames_to_read];
+                let slice = &mut self.buffer[chan][nbr_history..nbr_history + frames_to_read];
                 buffer_in.copy_from_channel_to_slice(chan, input_offset, slice);
                 // partial, write zeros to internal buffer
                 if frames_to_read < self.needed_input_size {
-                    for value in self.buffer[chan][2 * interpolator_len + frames_to_read
-                        ..2 * interpolator_len + self.needed_input_size]
+                    for value in self.buffer[chan]
+                        [nbr_history + frames_to_read..nbr_history + self.needed_input_size]
                         .iter_mut()
                     {
                         *value = T::zero();
@@ -714,6 +762,7 @@ where
             t_ratio,
             t_ratio_increment,
             &self.buffer,
+            nbr_history,
             buffer_out,
             output_offset,
         );
@@ -1695,6 +1744,134 @@ mod tests {
             }
         }
     }
+
+    /// The first output after raising the ratio can need older input than at a constant ratio.
+    #[test_log::test(test_matrix(
+        [
+            PolynomialDegree::Septic,
+            PolynomialDegree::Quintic,
+            PolynomialDegree::Cubic,
+            PolynomialDegree::Linear,
+            PolynomialDegree::Nearest
+        ],
+        [0.05, 1.0],
+        [false, true]
+    ))]
+    fn poly_raise_ratio(degree: PolynomialDegree, ratio: f64, ramp: bool) {
+        let mut resampler =
+            Async::<f64>::new_poly(ratio, 4.0, degree, 1000, 1, FixedAsync::Input).unwrap();
+        let input_data = vec![vec![1.0; 1000]];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, 1000).unwrap();
+        resampler.process(&input, None).unwrap();
+        for rel in [0.25, 4.0].repeat(50) {
+            resampler.set_resample_ratio_relative(rel, ramp).unwrap();
+            let output = resampler.process(&input, None).unwrap().take_data();
+            for value in output {
+                assert_abs_diff_eq!(value, 1.0, epsilon = 1e-9);
+            }
+        }
+    }
+
+    #[test_log::test]
+    fn sinc_raise_ratio() {
+        let params = basic_params().sinc_len(8);
+        let mut resampler =
+            Async::<f64>::new_sinc(0.05, 4.0, &params, 1000, 1, FixedAsync::Input).unwrap();
+        let input_data = vec![vec![1.0; 1000]];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, 1000).unwrap();
+        for rel in [0.25, 4.0].repeat(2) {
+            resampler.set_resample_ratio_relative(rel, false).unwrap();
+            resampler.process(&input, None).unwrap();
+        }
+    }
+
+    /// Raising the ratio must not give more output than `output_frames_max`.
+    #[test_log::test(test_matrix(
+        [1, 1000],
+        [0.1, 1.0],
+        [1.1, 4.0, 20.0],
+        [false, true]
+    ))]
+    fn output_frames_max_is_enough(chunk_size: usize, ratio: f64, max_rel: f64, ramp: bool) {
+        let mut resampler = Async::<f64>::new_poly(
+            ratio,
+            max_rel,
+            PolynomialDegree::Nearest,
+            chunk_size,
+            1,
+            FixedAsync::Input,
+        )
+        .unwrap();
+        let input_data = vec![vec![0.0; chunk_size]];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, chunk_size).unwrap();
+        for call in 0..200 {
+            // Mostly stay at the low ratio, to get different amounts of leftover input.
+            let rel = if call % 9 < 7 { 1.0 / max_rel } else { max_rel };
+            resampler.set_resample_ratio_relative(rel, ramp).unwrap();
+            assert!(resampler.output_frames_next() <= resampler.output_frames_max());
+            resampler.process(&input, None).unwrap();
+        }
+    }
+
+    /// With these factors, every output sample is very close to an oversampled point.
+    #[test_log::test(test_matrix(
+        [(44100.0, 48000.0, 160), (48000.0, 44100.0, 147)],
+        [
+            SincInterpolationType::Cubic,
+            SincInterpolationType::Quadratic,
+            SincInterpolationType::Linear
+        ]
+    ))]
+    fn sinc_matched_oversampling_factor(
+        (rate_in, rate_out, factor): (f64, f64, usize),
+        interpolation: SincInterpolationType,
+    ) {
+        let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2)
+            .oversampling_factor(factor)
+            .interpolation(interpolation);
+        let mut resampler =
+            Async::<f64>::new_sinc(rate_out / rate_in, 1.0, &params, 4096, 1, FixedAsync::Input)
+                .unwrap();
+        let omega = 2.0 * std::f64::consts::PI * 5000.0 / rate_in;
+        let input_data = vec![(0..4096).map(|n| (omega * n as f64).sin()).collect()];
+        let input = SequentialSliceOfVecs::new(&input_data, 1, 4096).unwrap();
+        let output = resampler.process(&input, None).unwrap().take_data();
+        // Skip the start, where the sinc is not yet filled with input.
+        for (n, value) in output.iter().enumerate().skip(300) {
+            let pos = (n + 1) as f64 * rate_in / rate_out - 64.0 + 1.0 / factor as f64;
+            assert_abs_diff_eq!(*value, (omega * pos).sin(), epsilon = 1e-7);
+        }
+    }
+
+    #[test_log::test(test_matrix(
+        [0, 1, 2, 3],
+        [
+            SincInterpolationType::Cubic,
+            SincInterpolationType::Quadratic,
+            SincInterpolationType::Linear,
+            SincInterpolationType::Nearest
+        ],
+        [1, 3]
+    ))]
+    fn sinc_small_oversampling_factor(
+        factor: usize,
+        interpolation: SincInterpolationType,
+        channels: usize,
+    ) {
+        let params = basic_params()
+            .oversampling_factor(factor)
+            .interpolation(interpolation);
+        let mut resampler =
+            Async::<f64>::new_sinc(1.2, 1.0, &params, 1000, channels, FixedAsync::Input).unwrap();
+        let input_data = vec![vec![1.0; 1000]; channels];
+        let input = SequentialSliceOfVecs::new(&input_data, channels, 1000).unwrap();
+        resampler.process(&input, None).unwrap();
+        let output = resampler.process(&input, None).unwrap().take_data();
+        for value in output {
+            assert_abs_diff_eq!(value, 1.0, epsilon = 0.01);
+        }
+    }
+
     #[test]
     fn reject_non_finite_ratios() {
         use crate::ResamplerConstructionError;
