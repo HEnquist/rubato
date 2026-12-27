@@ -1,4 +1,4 @@
-use crate::asynchro::{step_index, InnerResampler};
+use crate::asynchro::{step_index, use_whole_frames, InnerResampler};
 use crate::interpolation::*;
 #[cfg(target_arch = "x86_64")]
 use crate::sinc_interpolator::sinc_interpolator_avx::AvxInterpolator;
@@ -381,6 +381,8 @@ where
     // Length is interpolator.nbr_points() + 1. 32-byte aligned so 256-bit AVX
     // loads on it never cross a cache line boundary.
     combined: AlignedBuf<T>,
+    // Buffer for writing whole frames, with one value per channel.
+    frame_buf: Vec<T>,
 }
 
 impl<T> InnerSinc<T>
@@ -390,12 +392,14 @@ where
     pub(crate) fn new(
         interpolator: AnyInterpolator<T>,
         interpolation: SincInterpolationType,
+        nbr_channels: usize,
     ) -> Self {
         let len = interpolator.nbr_points() + 1;
         Self {
             interpolator,
             interpolation,
             combined: AlignedBuf::zeroed(len),
+            frame_buf: vec![T::zero(); nbr_channels],
         }
     }
 
@@ -410,6 +414,7 @@ where
         weights: &[T],
         interpolator_len: usize,
         channel_mask: &[bool],
+        whole_frames: bool,
         wave_in: &[Vec<T>],
         nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
@@ -423,17 +428,27 @@ where
             .interpolator
             .make_combined_sinc(nearest, weights, &mut self.combined);
         let base = (min_idx + nbr_history as isize) as usize;
+        if whole_frames {
+            for (chan, buf) in wave_in.iter().enumerate() {
+                self.frame_buf[chan] = self.combined_dot_product(buf, base, interpolator_len);
+            }
+            wave_out.copy_from_slice_to_frame(frame + output_offset, 0, &self.frame_buf);
+            return;
+        }
         for (chan, active) in channel_mask.iter().enumerate() {
             if *active {
-                let buf = &wave_in[chan];
-                let result = self.interpolator.get_sinc_dot_product(
-                    buf,
-                    base,
-                    &self.combined[..interpolator_len],
-                ) + self.combined[interpolator_len] * buf[base + interpolator_len];
+                let result = self.combined_dot_product(&wave_in[chan], base, interpolator_len);
                 wave_out.write_sample(chan, frame + output_offset, &result);
             }
         }
+    }
+
+    /// Dot product of `buf` from `base` with the combined sinc, including its extra last point.
+    #[inline(always)]
+    fn combined_dot_product(&self, buf: &[T], base: usize, interpolator_len: usize) -> T {
+        self.interpolator
+            .get_sinc_dot_product(buf, base, &self.combined[..interpolator_len])
+            + self.combined[interpolator_len] * buf[base + interpolator_len]
     }
 
     /// Fused path for exactly two active channels `ch0` and `ch1`: blend the nearest sincs
@@ -560,6 +575,7 @@ where
             _ => FusedChannels::Other,
         };
         let use_combined = active_count >= combined_from;
+        let whole_frames = use_whole_frames(channel_mask);
         let mut nearest = [(0isize, 0isize); N];
         for frame in 0..nbr_frames {
             (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
@@ -603,6 +619,7 @@ where
                     &weights,
                     interpolator_len,
                     channel_mask,
+                    whole_frames,
                     wave_in,
                     nbr_history,
                     wave_out,
@@ -706,11 +723,27 @@ where
                 let mut t_ratio = t_ratio;
                 let mut idx = idx;
                 let oversampling_factor = self.interpolator.nbr_sincs();
+                let whole_frames = use_whole_frames(channel_mask);
                 let mut point;
                 let mut nearest;
                 for frame in 0..nbr_frames {
                     (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
                     nearest = get_nearest_time(idx, oversampling_factor as isize);
+                    if whole_frames {
+                        for (chan, buf) in wave_in.iter().enumerate() {
+                            self.frame_buf[chan] = self.interpolator.get_sinc_interpolated(
+                                buf,
+                                (nearest.0 + nbr_history as isize) as usize,
+                                nearest.1 as usize,
+                            );
+                        }
+                        wave_out.copy_from_slice_to_frame(
+                            frame + output_offset,
+                            0,
+                            &self.frame_buf,
+                        );
+                        continue;
+                    }
                     for (chan, active) in channel_mask.iter().enumerate() {
                         if *active {
                             let buf = &wave_in[chan];
@@ -811,9 +844,9 @@ mod tests {
         crate::WindowFunction,
     ) -> crate::sinc_interpolator::AnyInterpolator<T>;
 
-    /// Run 1 to 4 active channels through the interpolator from `make`, which takes the fused
-    /// paths and the one-pass combined sinc, and compare with the scalar interpolator run on
-    /// one channel at a time, which takes the direct path.
+    /// Run 1 to 6 active channels through the interpolator from `make`, which takes the fused
+    /// paths, the one-pass combined sinc and the whole-frame writes, and compare with the scalar
+    /// interpolator run on one channel at a time, which takes the direct path.
     fn check_fused<T: crate::Sample + num_traits::ToPrimitive>(
         make: MakeInterpolator<T>,
         tol: f64,
@@ -826,18 +859,21 @@ mod tests {
         use audioadapter_buffers::owned::InterleavedOwned;
 
         let (f_cutoff, os, window, nbr_frames) = (0.9, 64, WindowFunction::BlackmanHarris2, 256);
-        let masks: [&[bool]; 6] = [
+        let offset = 3;
+        let masks: [&[bool]; 7] = [
             &[true],
             &[false, true, false],
             &[true, true],
             &[true, false, true],
             &[true, true, true],
             &[true, true, true, true],
+            &[true; 6],
         ];
         let interps = [
             SincInterpolationType::Cubic,
             SincInterpolationType::Quadratic,
             SincInterpolationType::Linear,
+            SincInterpolationType::Nearest,
         ];
         for sinc_len in [24usize, 256] {
             for interp in interps {
@@ -851,8 +887,9 @@ mod tests {
                         })
                         .collect();
                     let run = |interpolator, mask: &[bool]| {
-                        let mut inner = InnerSinc::new(interpolator, interp);
-                        let mut out = InterleavedOwned::new(T::zero(), channels, nbr_frames);
+                        let mut inner = InnerSinc::new(interpolator, interp, channels);
+                        let mut out =
+                            InterleavedOwned::new(T::zero(), channels, offset + nbr_frames);
                         let start = inner.init_last_index();
                         let ratio = 44100.0 / 96000.0;
                         let end = inner.process(
@@ -864,7 +901,7 @@ mod tests {
                             &wave,
                             2 * sinc_len,
                             &mut out,
-                            0,
+                            offset,
                         );
                         (end, out)
                     };
@@ -874,7 +911,7 @@ mod tests {
                         let scalar = ScalarInterpolator::<T>::new(sinc_len, os, f_cutoff, window);
                         let (ref_end, reference) = run(AnyInterpolator::Scalar(scalar), &single);
                         assert_eq!(end, ref_end);
-                        for f in 0..nbr_frames {
+                        for f in 0..offset + nbr_frames {
                             let a = fused.read_sample(ch, f).unwrap().to_f64().unwrap();
                             let r = reference.read_sample(ch, f).unwrap().to_f64().unwrap();
                             assert!(

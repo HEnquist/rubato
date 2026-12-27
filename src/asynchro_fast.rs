@@ -1,4 +1,4 @@
-use crate::asynchro::{step_index, use_whole_frames, write_frame, InnerResampler};
+use crate::asynchro::{step_index, use_whole_frames, InnerResampler};
 use crate::Sample;
 use audioadapter::AdapterMut;
 
@@ -97,14 +97,31 @@ where
     terms[0]
 }
 
+/// Interpolate between the `N` points of `buf` from `start`.
+///
+/// # Safety
+///
+/// The points must be within `buf`.
+#[inline(always)]
+unsafe fn interpolate<T, const N: usize>(buf: &[T], start: usize, weights: &[T; N]) -> T
+where
+    T: Sample,
+{
+    let points = buf.get_unchecked(start..start + N);
+    dot_product(weights, &*(points.as_ptr() as *const [T; N]))
+}
+
 pub(crate) struct InnerPoly<T> {
     pub interpolation: PolynomialDegree,
-    /// Buffer for [write_frame], with one value per channel.
+    /// Buffer for writing whole frames, with one value per channel.
     pub frame_buf: Vec<T>,
 }
 
 /// Run the frame loop for interpolation between `N` points.
 /// All channels of a frame share the same weights.
+///
+/// `WHOLE` is the result of [use_whole_frames].
+/// It is a const parameter since having both ways in the same frame loop slows down both.
 #[allow(clippy::too_many_arguments)]
 fn process_frames<T, const N: usize, const WHOLE: bool>(
     mut idx: f64,
@@ -128,12 +145,21 @@ where
         let idx_floor = idx.floor();
         let start = (idx_floor as isize + start_offset) as usize;
         let weights = lagrange_weights(t!(idx - idx_floor), &factors);
-        let value = |chan: usize| unsafe {
-            let buf = wave_in.get_unchecked(chan).get_unchecked(start..start + N);
-            dot_product(&weights, &*(buf.as_ptr() as *const [T; N]))
-        };
-        let frame = frame + output_offset;
-        unsafe { write_frame::<T, WHOLE>(wave_out, frame, channel_mask, frame_buf, value) };
+        if WHOLE {
+            for (sample, buf) in frame_buf.iter_mut().zip(wave_in) {
+                *sample = unsafe { interpolate(buf, start, &weights) };
+            }
+            wave_out.copy_from_slice_to_frame(frame + output_offset, 0, frame_buf);
+            continue;
+        }
+        for (chan, active) in channel_mask.iter().enumerate() {
+            if *active {
+                unsafe {
+                    let value = interpolate(wave_in.get_unchecked(chan), start, &weights);
+                    wave_out.write_sample_unchecked(chan, frame + output_offset, &value);
+                }
+            }
+        }
     }
     idx
 }
