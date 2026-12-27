@@ -113,6 +113,7 @@ fn process_frames<T, const N: usize, const WHOLE: bool>(
     mut t_ratio: f64,
     t_ratio_increment: f64,
     wave_in: &[Vec<T>],
+    nbr_history: usize,
     wave_out: &mut dyn AdapterMut<T>,
     output_offset: usize,
     frame_buf: &mut [T],
@@ -121,7 +122,7 @@ where
     T: Sample,
 {
     let factors = lagrange_factors::<T, N>();
-    let start_offset = 2 * N as isize - points_before(N) as isize;
+    let start_offset = nbr_history as isize - points_before(N) as isize;
     for frame in 0..nbr_frames {
         (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
         let idx_floor = idx.floor();
@@ -149,6 +150,7 @@ where
         t_ratio: f64,
         t_ratio_increment: f64,
         wave_in: &[Vec<T>],
+        nbr_history: usize,
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
@@ -171,6 +173,7 @@ where
             t_ratio,
             t_ratio_increment,
             wave_in,
+            nbr_history,
             wave_out,
             output_offset,
             &mut self.frame_buf,
@@ -251,6 +254,7 @@ mod tests {
             ratio,
             increment,
             &wave_in,
+            2 * points,
             &mut wave_out,
             offset,
         );

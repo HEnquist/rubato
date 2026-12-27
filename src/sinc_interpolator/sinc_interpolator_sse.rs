@@ -1,88 +1,85 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
+use crate::sinc_interpolator::simd::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
-use core::arch::x86_64::{__m128, __m128d};
+use core::arch::x86_64::{__m128, __m128d, _mm_cvtsd_f64, _mm_cvtss_f32};
 use core::arch::x86_64::{
-    _mm_add_pd, _mm_hadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_set1_pd, _mm_setzero_pd,
-    _mm_store_sd, _mm_storeu_pd,
+    _mm_add_pd, _mm_hadd_pd, _mm_loadu_pd, _mm_mul_pd, _mm_set1_pd, _mm_setzero_pd, _mm_storeu_pd,
 };
 use core::arch::x86_64::{
-    _mm_add_ps, _mm_hadd_ps, _mm_loadu_ps, _mm_mul_ps, _mm_set1_ps, _mm_setzero_ps,
-    _mm_store_ss, _mm_storeu_ps,
+    _mm_add_ps, _mm_hadd_ps, _mm_loadu_ps, _mm_mul_ps, _mm_set1_ps, _mm_setzero_ps, _mm_storeu_ps,
 };
 use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
-/// Runtime-length f32 fallback with 4 accumulators.
-#[target_feature(enable = "sse3")]
-unsafe fn dot_sse_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm_setzero_ps();
-    let mut acc1 = _mm_setzero_ps();
-    let mut acc2 = _mm_setzero_ps();
-    let mut acc3 = _mm_setzero_ps();
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)),      _mm_loadu_ps(s.add(idx))));
-        acc1 = _mm_add_ps(acc1, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 4)),  _mm_loadu_ps(s.add(idx + 4))));
-        acc2 = _mm_add_ps(acc2, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 8)),  _mm_loadu_ps(s.add(idx + 8))));
-        acc3 = _mm_add_ps(acc3, _mm_mul_ps(_mm_loadu_ps(w.add(idx + 12)), _mm_loadu_ps(s.add(idx + 12))));
-        idx += 16;
+/// The SSE3 vector operations for the shared kernels.
+struct Sse;
+
+impl SimdOps<f32> for Sse {
+    type Vector = __m128;
+    const LANES: usize = 4;
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn zero() -> __m128 { _mm_setzero_ps() }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn splat(value: f32) -> __m128 { _mm_set1_ps(value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn load(ptr: *const f32) -> __m128 { _mm_loadu_ps(ptr) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn store(ptr: *mut f32, value: __m128) { _mm_storeu_ps(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn add(a: __m128, b: __m128) -> __m128 { _mm_add_ps(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul(a: __m128, b: __m128) -> __m128 { _mm_mul_ps(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul_add(acc: __m128, a: __m128, b: __m128) -> __m128 { _mm_add_ps(acc, _mm_mul_ps(a, b)) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn hsum(value: __m128) -> f32 {
+        let sum2 = _mm_hadd_ps(value, value);
+        _mm_cvtss_f32(_mm_hadd_ps(sum2, sum2))
     }
-    for _ in 0..(length % 16) / 4 {
-        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(w.add(idx)), _mm_loadu_ps(s.add(idx))));
-        idx += 4;
-    }
-    let temp4 = _mm_add_ps(_mm_add_ps(acc0, acc1), _mm_add_ps(acc2, acc3));
-    let temp2 = _mm_hadd_ps(temp4, temp4);
-    let temp1 = _mm_hadd_ps(temp2, temp2);
-    let mut result = 0.0f32;
-    _mm_store_ss(&mut result, temp1);
-    result
 }
 
-/// Runtime-length f64 with 8 accumulators; processes 16 f64 per iteration (16 iterations
-/// for the typical length=256), matching the trip count of dot_sse_f32_dyn and dot_avx_f64_dyn.
-#[target_feature(enable = "sse3")]
-unsafe fn dot_sse_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = _mm_setzero_pd();
-    let mut acc1 = _mm_setzero_pd();
-    let mut acc2 = _mm_setzero_pd();
-    let mut acc3 = _mm_setzero_pd();
-    let mut acc4 = _mm_setzero_pd();
-    let mut acc5 = _mm_setzero_pd();
-    let mut acc6 = _mm_setzero_pd();
-    let mut acc7 = _mm_setzero_pd();
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)),      _mm_loadu_pd(s.add(idx))));
-        acc1 = _mm_add_pd(acc1, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 2)),  _mm_loadu_pd(s.add(idx + 2))));
-        acc2 = _mm_add_pd(acc2, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 4)),  _mm_loadu_pd(s.add(idx + 4))));
-        acc3 = _mm_add_pd(acc3, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 6)),  _mm_loadu_pd(s.add(idx + 6))));
-        acc4 = _mm_add_pd(acc4, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 8)),  _mm_loadu_pd(s.add(idx + 8))));
-        acc5 = _mm_add_pd(acc5, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 10)), _mm_loadu_pd(s.add(idx + 10))));
-        acc6 = _mm_add_pd(acc6, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 12)), _mm_loadu_pd(s.add(idx + 12))));
-        acc7 = _mm_add_pd(acc7, _mm_mul_pd(_mm_loadu_pd(w.add(idx + 14)), _mm_loadu_pd(s.add(idx + 14))));
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 2 {
-        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(w.add(idx)), _mm_loadu_pd(s.add(idx))));
-        idx += 2;
-    }
-    let s01 = _mm_add_pd(acc0, acc1);
-    let s23 = _mm_add_pd(acc2, acc3);
-    let s45 = _mm_add_pd(acc4, acc5);
-    let s67 = _mm_add_pd(acc6, acc7);
-    let temp2 = _mm_hadd_pd(_mm_add_pd(s01, s23), _mm_add_pd(s45, s67));
-    let temp1 = _mm_hadd_pd(temp2, temp2);
-    let mut result = 0.0f64;
-    _mm_store_sd(&mut result, temp1);
-    result
+impl SimdOps<f64> for Sse {
+    type Vector = __m128d;
+    const LANES: usize = 2;
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn zero() -> __m128d { _mm_setzero_pd() }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn splat(value: f64) -> __m128d { _mm_set1_pd(value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn load(ptr: *const f64) -> __m128d { _mm_loadu_pd(ptr) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn store(ptr: *mut f64, value: __m128d) { _mm_storeu_pd(ptr, value) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn add(a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul(a: __m128d, b: __m128d) -> __m128d { _mm_mul_pd(a, b) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn mul_add(acc: __m128d, a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(acc, _mm_mul_pd(a, b)) }
+    #[inline]
+    #[target_feature(enable = "sse3")]
+    unsafe fn hsum(value: __m128d) -> f64 { _mm_cvtsd_f64(_mm_hadd_pd(value, value)) }
 }
+
+// Both 1 and 4 accumulators measured slower than 2, with 4 running short of the
+// 16 vector registers.
+simd_kernels!(acc = 2, features = ["sse3"]);
 
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Sse3];
@@ -109,58 +106,16 @@ pub trait SseSample: Sized + Send {
     /// The caller must ensure that `out[..length]` and `input[..length]` are valid,
     /// and that `length` is a multiple of 8.
     unsafe fn accumulate_scaled_unsafe(out: &mut [Self], scale: Self, input: &[Self], length: usize);
+
+    fused_sample_decls!();
 }
 
 impl SseSample for f32 {
-    #[target_feature(enable = "sse3")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
-        let scale_vec = _mm_set1_ps(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 4 {
-            let x = _mm_loadu_ps(src.add(idx));
-            let y = _mm_loadu_ps(dst.add(idx));
-            _mm_storeu_ps(dst.add(idx), _mm_add_ps(y, _mm_mul_ps(scale_vec, x)));
-            idx += 4;
-        }
-    }
-
-    #[target_feature(enable = "sse3")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f32],
-        index: usize,
-        sinc: &[f32],
-        length: usize,
-    ) -> f32 {
-        dot_sse_f32_dyn(wave, index, sinc, length)
-    }
+    simd_sample_methods!(f32, Sse, dot_acc = 4, features = ["sse3"]);
 }
 
 impl SseSample for f64 {
-    #[target_feature(enable = "sse3")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
-        let scale_vec = _mm_set1_pd(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 2 {
-            let x = _mm_loadu_pd(src.add(idx));
-            let y = _mm_loadu_pd(dst.add(idx));
-            _mm_storeu_pd(dst.add(idx), _mm_add_pd(y, _mm_mul_pd(scale_vec, x)));
-            idx += 2;
-        }
-    }
-
-    #[target_feature(enable = "sse3")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f64],
-        index: usize,
-        sinc: &[f64],
-        length: usize,
-    ) -> f64 {
-        dot_sse_f64_dyn(wave, index, sinc, length)
-    }
+    simd_sample_methods!(f64, Sse, dot_acc = 8, features = ["sse3"]);
 }
 
 /// A SSE accelerated interpolator.
@@ -175,7 +130,7 @@ where
 
 impl<T> SincInterpolator<T> for SseInterpolator<T>
 where
-    T: SseSample,
+    T: SseSample + Copy,
 {
     #[inline]
     fn get_sinc_dot_product(&self, wave: &[T], index: usize, sinc: &[T]) -> T {
@@ -209,39 +164,7 @@ where
         }
     }
 
-    fn make_combined_sinc(
-        &self,
-        nearest: &[(isize, isize)],
-        weights: &[T],
-        combined: &mut [T],
-    ) -> isize
-    where
-        T: crate::Sample,
-    {
-        debug_assert_eq!(
-            combined.len(),
-            self.length + 1,
-            "combined must be nbr_points()+1: the extra element holds any spillover \
-             from nearest points at the higher integer index"
-        );
-        let min_idx = nearest.iter().map(|n| n.0).min().unwrap();
-        // memset to zero — valid for f32/f64 since all-zero bits represent 0.0.
-        unsafe {
-            std::ptr::write_bytes(combined.as_mut_ptr(), 0, combined.len());
-        }
-        for (n, &w) in nearest.iter().zip(weights.iter()) {
-            let shift = (n.0 - min_idx) as usize;
-            unsafe {
-                <T as SseSample>::accumulate_scaled_unsafe(
-                    &mut combined[shift..shift + self.length],
-                    w,
-                    &self.sincs[n.1 as usize],
-                    self.length,
-                );
-            }
-        }
-        min_idx
-    }
+    simd_interpolator_methods!(SseSample);
 }
 
 impl<T> SseInterpolator<T>
