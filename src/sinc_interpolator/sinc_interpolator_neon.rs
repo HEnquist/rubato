@@ -1,13 +1,12 @@
 use crate::error::{CpuFeature, MissingCpuFeature};
 use crate::sinc::make_sincs;
-use crate::sinc_interpolator::fused::SimdOps;
+use crate::sinc_interpolator::simd::SimdOps;
 use crate::sinc_interpolator::{AlignedBuf, SincInterpolator};
 use crate::windows::WindowFunction;
 use crate::Sample;
 use core::arch::aarch64::{float32x4_t, float64x2_t};
 use core::arch::aarch64::{
-    vadd_f32, vaddq_f32, vaddvq_f32, vfmaq_f32, vget_high_f32, vget_low_f32, vld1q_f32,
-    vmovq_n_f32, vmulq_f32, vst1_f32, vst1q_f32,
+    vaddq_f32, vaddvq_f32, vfmaq_f32, vld1q_f32, vmovq_n_f32, vmulq_f32, vst1q_f32,
 };
 use core::arch::aarch64::{
     vaddq_f64, vaddvq_f64, vfmaq_f64, vld1q_f64, vmovq_n_f64, vmulq_f64, vst1q_f64,
@@ -16,90 +15,11 @@ use core::arch::aarch64::{
 /// Collection of CPU features required for this interpolator.
 static FEATURES: &[CpuFeature] = &[CpuFeature::Neon];
 
-/// Runtime-length f32 fallback with 4 accumulators.
-#[target_feature(enable = "neon")]
-unsafe fn dot_neon_f32_dyn(wave: &[f32], index: usize, sinc: &[f32], length: usize) -> f32 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = vmovq_n_f32(0.0);
-    let mut acc1 = vmovq_n_f32(0.0);
-    let mut acc2 = vmovq_n_f32(0.0);
-    let mut acc3 = vmovq_n_f32(0.0);
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        acc0 = vfmaq_f32(acc0, vld1q_f32(w.add(idx)),      vld1q_f32(s.add(idx)));
-        acc1 = vfmaq_f32(acc1, vld1q_f32(w.add(idx + 4)),  vld1q_f32(s.add(idx + 4)));
-        acc2 = vfmaq_f32(acc2, vld1q_f32(w.add(idx + 8)),  vld1q_f32(s.add(idx + 8)));
-        acc3 = vfmaq_f32(acc3, vld1q_f32(w.add(idx + 12)), vld1q_f32(s.add(idx + 12)));
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 8 {
-        acc0 = vfmaq_f32(acc0, vld1q_f32(w.add(idx)),     vld1q_f32(s.add(idx)));
-        acc1 = vfmaq_f32(acc1, vld1q_f32(w.add(idx + 4)), vld1q_f32(s.add(idx + 4)));
-        idx += 8;
-    }
-    let sum4 = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
-    let high = vget_high_f32(sum4);
-    let low = vget_low_f32(sum4);
-    let sum2 = vadd_f32(high, low);
-    let mut array = [0.0f32, 0.0f32];
-    vst1_f32(array.as_mut_ptr(), sum2);
-    array[0] + array[1]
-}
-
-/// Runtime-length f64 with 8 accumulators; processes 16 f64 per iteration (16 iterations
-/// for the typical length=256), matching the trip count of dot_neon_f32_dyn.
-#[target_feature(enable = "neon")]
-unsafe fn dot_neon_f64_dyn(wave: &[f64], index: usize, sinc: &[f64], length: usize) -> f64 {
-    let w = wave[index..(index + length)].as_ptr();
-    let s = sinc.as_ptr();
-    let mut acc0 = vmovq_n_f64(0.0);
-    let mut acc1 = vmovq_n_f64(0.0);
-    let mut acc2 = vmovq_n_f64(0.0);
-    let mut acc3 = vmovq_n_f64(0.0);
-    let mut acc4 = vmovq_n_f64(0.0);
-    let mut acc5 = vmovq_n_f64(0.0);
-    let mut acc6 = vmovq_n_f64(0.0);
-    let mut acc7 = vmovq_n_f64(0.0);
-    let mut idx = 0;
-    for _ in 0..length / 16 {
-        let w0 = vld1q_f64(w.add(idx));
-        let w1 = vld1q_f64(w.add(idx + 2));
-        let w2 = vld1q_f64(w.add(idx + 4));
-        let w3 = vld1q_f64(w.add(idx + 6));
-        let w4 = vld1q_f64(w.add(idx + 8));
-        let w5 = vld1q_f64(w.add(idx + 10));
-        let w6 = vld1q_f64(w.add(idx + 12));
-        let w7 = vld1q_f64(w.add(idx + 14));
-        acc0 = vfmaq_f64(acc0, w0, vld1q_f64(s.add(idx)));
-        acc1 = vfmaq_f64(acc1, w1, vld1q_f64(s.add(idx + 2)));
-        acc2 = vfmaq_f64(acc2, w2, vld1q_f64(s.add(idx + 4)));
-        acc3 = vfmaq_f64(acc3, w3, vld1q_f64(s.add(idx + 6)));
-        acc4 = vfmaq_f64(acc4, w4, vld1q_f64(s.add(idx + 8)));
-        acc5 = vfmaq_f64(acc5, w5, vld1q_f64(s.add(idx + 10)));
-        acc6 = vfmaq_f64(acc6, w6, vld1q_f64(s.add(idx + 12)));
-        acc7 = vfmaq_f64(acc7, w7, vld1q_f64(s.add(idx + 14)));
-        idx += 16;
-    }
-    for _ in 0..(length % 16) / 2 {
-        acc0 = vfmaq_f64(acc0, vld1q_f64(w.add(idx)), vld1q_f64(s.add(idx)));
-        idx += 2;
-    }
-    let s01 = vaddq_f64(acc0, acc1);
-    let s23 = vaddq_f64(acc2, acc3);
-    let s45 = vaddq_f64(acc4, acc5);
-    let s67 = vaddq_f64(acc6, acc7);
-    let packedsum = vaddq_f64(vaddq_f64(s01, s23), vaddq_f64(s45, s67));
-    let mut values = [0.0f64, 0.0f64];
-    vst1q_f64(values.as_mut_ptr(), packedsum);
-    values[0] + values[1]
-}
-
-/// The NEON vector operations for the fused kernels.
+/// The NEON vector operations for the shared kernels.
 struct Neon;
 
 impl SimdOps<f32> for Neon {
-    type V = float32x4_t;
+    type Vector = float32x4_t;
     const LANES: usize = 4;
     #[inline]
     #[target_feature(enable = "neon")]
@@ -128,7 +48,7 @@ impl SimdOps<f32> for Neon {
 }
 
 impl SimdOps<f64> for Neon {
-    type V = float64x2_t;
+    type Vector = float64x2_t;
     const LANES: usize = 2;
     #[inline]
     #[target_feature(enable = "neon")]
@@ -157,7 +77,7 @@ impl SimdOps<f64> for Neon {
 }
 
 // NEON has 32 vector registers, room for 4 accumulators per output.
-fused_kernels!(acc = 4, features = ["neon"]);
+simd_kernels!(acc = 4, features = ["neon"]);
 
 /// Trait governing what can be done with an NeonSample.
 pub trait NeonSample: Sized + Send {
@@ -186,59 +106,11 @@ pub trait NeonSample: Sized + Send {
 }
 
 impl NeonSample for f32 {
-    #[target_feature(enable = "neon")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f32], scale: f32, input: &[f32], length: usize) {
-        let scale_vec = vmovq_n_f32(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 4 {
-            let x = vld1q_f32(src.add(idx));
-            let y = vld1q_f32(dst.add(idx));
-            vst1q_f32(dst.add(idx), vfmaq_f32(y, scale_vec, x));
-            idx += 4;
-        }
-    }
-
-    #[target_feature(enable = "neon")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f32],
-        index: usize,
-        sinc: &[f32],
-        length: usize,
-    ) -> f32 {
-        dot_neon_f32_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f32, Neon);
+    simd_sample_methods!(f32, Neon, dot_acc = 4, features = ["neon"]);
 }
 
 impl NeonSample for f64 {
-    #[target_feature(enable = "neon")]
-    unsafe fn accumulate_scaled_unsafe(out: &mut [f64], scale: f64, input: &[f64], length: usize) {
-        let scale_vec = vmovq_n_f64(scale);
-        let src = input.as_ptr();
-        let dst = out.as_mut_ptr();
-        let mut idx = 0;
-        for _ in 0..length / 2 {
-            let x = vld1q_f64(src.add(idx));
-            let y = vld1q_f64(dst.add(idx));
-            vst1q_f64(dst.add(idx), vfmaq_f64(y, scale_vec, x));
-            idx += 2;
-        }
-    }
-
-    #[target_feature(enable = "neon")]
-    unsafe fn get_sinc_dot_product_unsafe(
-        wave: &[f64],
-        index: usize,
-        sinc: &[f64],
-        length: usize,
-    ) -> f64 {
-        dot_neon_f64_dyn(wave, index, sinc, length)
-    }
-
-    fused_sample_methods!(f64, Neon);
+    simd_sample_methods!(f64, Neon, dot_acc = 8, features = ["neon"]);
 }
 
 /// A NEON accelerated interpolator.
