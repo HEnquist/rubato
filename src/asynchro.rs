@@ -1,6 +1,5 @@
 use audioadapter::{Adapter, AdapterMut};
 use std::fmt;
-use std::marker::PhantomData;
 
 use crate::asynchro_fast::{InnerPoly, PolynomialDegree};
 use crate::asynchro_sinc::{
@@ -155,6 +154,43 @@ pub(crate) fn step_index(idx: f64, t_ratio: f64, t_ratio_increment: f64) -> (f64
     (idx + new_t_ratio, new_t_ratio)
 }
 
+/// Whether [write_frame] should write whole frames.
+/// This requires that no channel is masked, and is only faster with enough channels.
+pub(crate) fn use_whole_frames(channel_mask: &[bool]) -> bool {
+    channel_mask.len() >= 6 && channel_mask.iter().all(|active| *active)
+}
+
+/// Write one output frame, with the value of each active channel given by `value`.
+///
+/// `WHOLE` is the result of [use_whole_frames]. When true, the frame is collected in `frame_buf`,
+/// with one value per channel, and written with a single call to the output adapter.
+/// It is a const parameter since having both ways in the same frame loop slows down both.
+///
+/// # Safety
+///
+/// The output must have room for the frame, and for all the channels of the mask.
+#[inline(always)]
+pub(crate) unsafe fn write_frame<T: Sample, const WHOLE: bool>(
+    wave_out: &mut dyn AdapterMut<T>,
+    frame: usize,
+    channel_mask: &[bool],
+    frame_buf: &mut [T],
+    value: impl Fn(usize) -> T,
+) {
+    if WHOLE {
+        for (chan, sample) in frame_buf.iter_mut().enumerate() {
+            *sample = value(chan);
+        }
+        wave_out.copy_from_slice_to_frame(frame, 0, frame_buf);
+    } else {
+        for (chan, active) in channel_mask.iter().enumerate() {
+            if *active {
+                wave_out.write_sample_unchecked(chan, frame, &value(chan));
+            }
+        }
+    }
+}
+
 fn validate_ratios(
     resample_ratio: f64,
     max_resample_ratio_relative: f64,
@@ -229,7 +265,7 @@ where
         let interpolator_len = interpolation_type.nbr_points();
         let inner_resampler = InnerPoly {
             interpolation: interpolation_type,
-            _phantom: PhantomData,
+            frame_buf: vec![T::zero(); nbr_channels],
         };
 
         let last_index = inner_resampler.init_last_index();

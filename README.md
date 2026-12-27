@@ -531,6 +531,7 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
     element, which is undefined behaviour under the Stacked Borrows model.
   - Speed up the polynomial interpolation in `Async::new_poly`, mainly for `Septic` and `Quintic`,
     by calculating the interpolation weights once per frame and sharing them between the channels.
+    With 6 or more channels, the output is also written one whole frame at a time.
 - v5.1.1
   - Documentation updates only, no changes to the code.
   - Fix the `chunk_size` docs of the `Async` constructors, it is the size of the fixed side

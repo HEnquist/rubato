@@ -1,7 +1,6 @@
-use crate::asynchro::{step_index, InnerResampler};
+use crate::asynchro::{step_index, use_whole_frames, write_frame, InnerResampler};
 use crate::Sample;
 use audioadapter::AdapterMut;
-use std::marker::PhantomData;
 
 macro_rules! t {
     // Shorter form of T::coerce(value)
@@ -99,14 +98,15 @@ where
 }
 
 pub(crate) struct InnerPoly<T> {
-    pub _phantom: PhantomData<T>,
     pub interpolation: PolynomialDegree,
+    /// Buffer for [write_frame], with one value per channel.
+    pub frame_buf: Vec<T>,
 }
 
 /// Run the frame loop for interpolation between `N` points.
 /// All channels of a frame share the same weights.
 #[allow(clippy::too_many_arguments)]
-fn process_frames<T, const N: usize>(
+fn process_frames<T, const N: usize, const WHOLE: bool>(
     mut idx: f64,
     nbr_frames: usize,
     channel_mask: &[bool],
@@ -115,6 +115,7 @@ fn process_frames<T, const N: usize>(
     wave_in: &[Vec<T>],
     wave_out: &mut dyn AdapterMut<T>,
     output_offset: usize,
+    frame_buf: &mut [T],
 ) -> f64
 where
     T: Sample,
@@ -126,19 +127,12 @@ where
         let idx_floor = idx.floor();
         let start = (idx_floor as isize + start_offset) as usize;
         let weights = lagrange_weights(t!(idx - idx_floor), &factors);
-        for (chan, active) in channel_mask.iter().enumerate() {
-            if *active {
-                unsafe {
-                    let buf = wave_in.get_unchecked(chan).get_unchecked(start..start + N);
-                    let buf = &*(buf.as_ptr() as *const [T; N]);
-                    wave_out.write_sample_unchecked(
-                        chan,
-                        frame + output_offset,
-                        &dot_product(&weights, buf),
-                    );
-                }
-            }
-        }
+        let value = |chan: usize| unsafe {
+            let buf = wave_in.get_unchecked(chan).get_unchecked(start..start + N);
+            dot_product(&weights, &*(buf.as_ptr() as *const [T; N]))
+        };
+        let frame = frame + output_offset;
+        unsafe { write_frame::<T, WHOLE>(wave_out, frame, channel_mask, frame_buf, value) };
     }
     idx
 }
@@ -158,12 +152,17 @@ where
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
-        let process = match self.interpolation {
-            PolynomialDegree::Septic => process_frames::<T, 8>,
-            PolynomialDegree::Quintic => process_frames::<T, 6>,
-            PolynomialDegree::Cubic => process_frames::<T, 4>,
-            PolynomialDegree::Linear => process_frames::<T, 2>,
-            PolynomialDegree::Nearest => process_frames::<T, 1>,
+        let process = match (self.interpolation, use_whole_frames(channel_mask)) {
+            (PolynomialDegree::Septic, false) => process_frames::<T, 8, false>,
+            (PolynomialDegree::Septic, true) => process_frames::<T, 8, true>,
+            (PolynomialDegree::Quintic, false) => process_frames::<T, 6, false>,
+            (PolynomialDegree::Quintic, true) => process_frames::<T, 6, true>,
+            (PolynomialDegree::Cubic, false) => process_frames::<T, 4, false>,
+            (PolynomialDegree::Cubic, true) => process_frames::<T, 4, true>,
+            (PolynomialDegree::Linear, false) => process_frames::<T, 2, false>,
+            (PolynomialDegree::Linear, true) => process_frames::<T, 2, true>,
+            (PolynomialDegree::Nearest, false) => process_frames::<T, 1, false>,
+            (PolynomialDegree::Nearest, true) => process_frames::<T, 1, true>,
         };
         process(
             idx,
@@ -174,6 +173,7 @@ where
             wave_in,
             wave_out,
             output_offset,
+            &mut self.frame_buf,
         )
     }
 
@@ -194,14 +194,18 @@ mod tests {
     use test_case::test_matrix;
 
     /// Interpolation on N points must reproduce any polynomial of a degree below N.
-    #[test_log::test(test_matrix([
-        PolynomialDegree::Septic,
-        PolynomialDegree::Quintic,
-        PolynomialDegree::Cubic,
-        PolynomialDegree::Linear,
-        PolynomialDegree::Nearest
-    ]))]
-    fn reproduces_polynomial(degree: PolynomialDegree) {
+    /// The masks cover writing of both single samples and whole frames.
+    #[test_log::test(test_matrix(
+        [
+            PolynomialDegree::Septic,
+            PolynomialDegree::Quintic,
+            PolynomialDegree::Cubic,
+            PolynomialDegree::Linear,
+            PolynomialDegree::Nearest
+        ],
+        [[true, false, true, true, true, true], [true; 6]]
+    ))]
+    fn reproduces_polynomial(degree: PolynomialDegree, mask: [bool; 6]) {
         let points = degree.nbr_points();
         // 1 + x + x^2 + ... with one term per point, scaled to be different for each channel.
         let polynomial = |chan: usize, pos: f64| {
@@ -210,7 +214,7 @@ mod tests {
         };
         let mut inner = InnerPoly {
             interpolation: degree,
-            _phantom: PhantomData,
+            frame_buf: vec![0.0; mask.len()],
         };
         let (offset, nbr_frames, ratio, increment) = (2, 30, 0.7, 0.01);
         let start_idx = inner.init_last_index();
@@ -225,7 +229,7 @@ mod tests {
         // to check that the points are centred on the position.
         let first = positions[0].floor() - ((points - 1) / 2) as f64;
         let last = positions[nbr_frames - 1].floor() + (points / 2) as f64;
-        let wave_in: Vec<Vec<f64>> = (0..3)
+        let wave_in: Vec<Vec<f64>> = (0..mask.len())
             .map(|chan| {
                 (0..60)
                     .map(|n| n as f64 - 2.0 * points as f64)
@@ -239,11 +243,11 @@ mod tests {
                     .collect()
             })
             .collect();
-        let mut wave_out = InterleavedOwned::new(99.0, 3, nbr_frames + offset);
+        let mut wave_out = InterleavedOwned::new(99.0, mask.len(), nbr_frames + offset);
         let last_idx = inner.process(
             start_idx,
             nbr_frames,
-            &[true, false, true],
+            &mask,
             ratio,
             increment,
             &wave_in,
@@ -251,11 +255,15 @@ mod tests {
             offset,
         );
         for (frame, pos) in positions.iter().enumerate() {
-            for chan in [0, 2] {
+            for (chan, active) in mask.iter().enumerate() {
                 let value = wave_out.read_sample(chan, frame + offset).unwrap();
-                approx::assert_abs_diff_eq!(value, polynomial(chan, *pos), epsilon = 1e-10);
+                let expected = if *active {
+                    polynomial(chan, *pos)
+                } else {
+                    99.0
+                };
+                approx::assert_abs_diff_eq!(value, expected, epsilon = 1e-10);
             }
-            assert_eq!(wave_out.read_sample(1, frame + offset), Some(99.0));
         }
         assert_eq!(last_idx, idx);
     }
