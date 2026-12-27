@@ -38,95 +38,109 @@ impl PolynomialDegree {
     }
 }
 
-/// Perform septic polynomial interpolation to get value at x.
-/// Input points are assumed to be at x = -3, -2, -1, 0, 1, 2, 3, 4.
-pub fn interp_septic<T>(x: T, yvals: &[T]) -> T
-where
-    T: Sample,
-{
-    let a = yvals[0];
-    let b = yvals[1];
-    let c = yvals[2];
-    let d = yvals[3];
-    let e = yvals[4];
-    let f = yvals[5];
-    let g = yvals[6];
-    let h = yvals[7];
-    let k7 = -a + t!(7.0) * b - t!(21.0) * c + t!(35.0) * d - t!(35.0) * e + t!(21.0) * f
-        - t!(7.0) * g
-        + h;
-    let k6 = t!(7.0) * a - t!(42.0) * b + t!(105.0) * c - t!(140.0) * d + t!(105.0) * e
-        - t!(42.0) * f
-        + t!(7.0) * g;
-    let k5 = -t!(7.0) * a - t!(14.0) * b + t!(189.0) * c - t!(490.0) * d + t!(595.0) * e
-        - t!(378.0) * f
-        + t!(119.0) * g
-        - t!(14.0) * h;
-    let k4 = -t!(35.0) * a + t!(420.0) * b - t!(1365.0) * c + t!(1960.0) * d - t!(1365.0) * e
-        + t!(420.0) * f
-        - t!(35.0) * g;
-    let k3 = t!(56.0) * a - t!(497.0) * b + t!(336.0) * c + t!(1715.0) * d - t!(3080.0) * e
-        + t!(1869.0) * f
-        - t!(448.0) * g
-        + t!(49.0) * h;
-    let k2 = t!(28.0) * a - t!(378.0) * b + t!(3780.0) * c - t!(6860.0) * d + t!(3780.0) * e
-        - t!(378.0) * f
-        + t!(28.0) * g;
-    let k1 = -t!(48.0) * a + t!(504.0) * b - t!(3024.0) * c - t!(1260.0) * d + t!(5040.0) * e
-        - t!(1512.0) * f
-        + t!(336.0) * g
-        - t!(36.0) * h;
-    let k0 = t!(5040.0) * d;
-    let val = k0 + x * (k1 + x * (k2 + x * (k3 + x * (k4 + x * (k5 + x * (k6 + x * k7))))));
-    t!(1.0 / 5040.0) * val
+/// Number of points before the one at x = 0, when interpolating between `nbr_points` points.
+const fn points_before(nbr_points: usize) -> usize {
+    (nbr_points - 1) / 2
 }
 
-/// Perform quintic polynomial interpolation to get value at x.
-/// Input points are assumed to be at x = -2, -1, 0, 1, 2, 3.
-pub fn interp_quintic<T>(x: T, yvals: &[T]) -> T
+/// Calculate the constant factors of the weights for Lagrange interpolation on `N` points.
+fn lagrange_factors<T, const N: usize>() -> [T; N]
 where
     T: Sample,
 {
-    let a = yvals[0];
-    let b = yvals[1];
-    let c = yvals[2];
-    let d = yvals[3];
-    let e = yvals[4];
-    let f = yvals[5];
-    let k5 = -a + t!(5.0) * b - t!(10.0) * c + t!(10.0) * d - t!(5.0) * e + f;
-    let k4 = t!(5.0) * a - t!(20.0) * b + t!(30.0) * c - t!(20.0) * d + t!(5.0) * e;
-    let k3 = -t!(5.0) * a - t!(5.0) * b + t!(50.0) * c - t!(70.0) * d + t!(35.0) * e - t!(5.0) * f;
-    let k2 = -t!(5.0) * a + t!(80.0) * b - t!(150.0) * c + t!(80.0) * d - t!(5.0) * e;
-    let k1 = t!(6.0) * a - t!(60.0) * b - t!(40.0) * c + t!(120.0) * d - t!(30.0) * e + t!(4.0) * f;
-    let k0 = t!(120.0) * c;
-    let val = k0 + x * (k1 + x * (k2 + x * (k3 + x * (k4 + x * k5))));
-    t!(1.0 / 120.0) * val
+    std::array::from_fn(|n| {
+        let product: f64 = (0..N)
+            .filter(|m| *m != n)
+            .map(|m| n as f64 - m as f64)
+            .product();
+        t!(1.0 / product)
+    })
 }
 
-/// Perform cubic polynomial interpolation to get value at x.
-/// Input points are assumed to be at x = -1, 0, 1, 2.
-pub fn interp_cubic<T>(x: T, yvals: &[T]) -> T
+/// Calculate the weights of the `N` points for polynomial interpolation at x.
+/// Points are assumed to be spaced by 1, with [points_before] points before x = 0.
+#[inline(always)]
+fn lagrange_weights<T, const N: usize>(x: T, factors: &[T; N]) -> [T; N]
 where
     T: Sample,
 {
-    let a0 = yvals[1];
-    let a1 = -t!(1.0 / 3.0) * yvals[0] - t!(0.5) * yvals[1] + yvals[2] - t!(1.0 / 6.0) * yvals[3];
-    let a2 = t!(0.5) * (yvals[0] + yvals[2]) - yvals[1];
-    let a3 = t!(0.5) * (yvals[1] - yvals[2]) + t!(1.0 / 6.0) * (yvals[3] - yvals[0]);
-    a0 + x * (a1 + x * (a2 + x * a3))
+    // Each weight is the product of the distances from x to all the other points.
+    let distances: [T; N] = std::array::from_fn(|n| x - t!(n as f64 - points_before(N) as f64));
+    let mut weights = *factors;
+    let mut product = t!(1.0);
+    for n in 0..N {
+        weights[n] *= product;
+        product *= distances[n];
+    }
+    product = t!(1.0);
+    for n in (0..N).rev() {
+        weights[n] *= product;
+        product *= distances[n];
+    }
+    weights
 }
 
-/// Linear interpolation between two points at x=0 and x=1.
-pub fn interp_lin<T>(x: T, yvals: &[T]) -> T
+/// Calculate the dot product, summing pairwise to let the compiler vectorize it.
+#[inline(always)]
+fn dot_product<T, const N: usize>(weights: &[T; N], yvals: &[T; N]) -> T
 where
     T: Sample,
 {
-    yvals[0] + x * (yvals[1] - yvals[0])
+    let mut terms: [T; N] = std::array::from_fn(|n| weights[n] * yvals[n]);
+    let mut len = N;
+    while len > 1 {
+        let half = len / 2;
+        len -= half;
+        for n in 0..half {
+            terms[n] += terms[n + len];
+        }
+    }
+    terms[0]
 }
 
 pub(crate) struct InnerPoly<T> {
     pub _phantom: PhantomData<T>,
     pub interpolation: PolynomialDegree,
+}
+
+/// Run the frame loop for interpolation between `N` points.
+/// All channels of a frame share the same weights.
+#[allow(clippy::too_many_arguments)]
+fn process_frames<T, const N: usize>(
+    mut idx: f64,
+    nbr_frames: usize,
+    channel_mask: &[bool],
+    mut t_ratio: f64,
+    t_ratio_increment: f64,
+    wave_in: &[Vec<T>],
+    wave_out: &mut dyn AdapterMut<T>,
+    output_offset: usize,
+) -> f64
+where
+    T: Sample,
+{
+    let factors = lagrange_factors::<T, N>();
+    let start_offset = 2 * N as isize - points_before(N) as isize;
+    for frame in 0..nbr_frames {
+        (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
+        let idx_floor = idx.floor();
+        let start = (idx_floor as isize + start_offset) as usize;
+        let weights = lagrange_weights(t!(idx - idx_floor), &factors);
+        for (chan, active) in channel_mask.iter().enumerate() {
+            if *active {
+                unsafe {
+                    let buf = wave_in.get_unchecked(chan).get_unchecked(start..start + N);
+                    let buf = &*(buf.as_ptr() as *const [T; N]);
+                    wave_out.write_sample_unchecked(
+                        chan,
+                        frame + output_offset,
+                        &dot_product(&weights, buf),
+                    );
+                }
+            }
+        }
+    }
+    idx
 }
 
 impl<T> InnerResampler<T> for InnerPoly<T>
@@ -144,124 +158,23 @@ where
         wave_out: &mut dyn AdapterMut<T>,
         output_offset: usize,
     ) -> f64 {
-        let interpolator_len = self.nbr_points();
-        let mut t_ratio = t_ratio;
-        let mut idx = idx;
-        match self.interpolation {
-            PolynomialDegree::Septic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 3;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 8) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_septic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Quintic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 2;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 6) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_quintic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Cubic => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize - 1;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 4) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_cubic(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Linear => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let idx_floor = idx.floor();
-                    let start_idx = idx_floor as isize;
-                    let frac = idx - idx_floor;
-                    let frac_offset = t!(frac);
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let buf = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize
-                                        ..(start_idx + 2 * interpolator_len as isize + 2) as usize,
-                                );
-                                wave_out.write_sample_unchecked(
-                                    chan,
-                                    frame + output_offset,
-                                    &interp_lin(frac_offset, buf),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            PolynomialDegree::Nearest => {
-                for frame in 0..nbr_frames {
-                    (idx, t_ratio) = step_index(idx, t_ratio, t_ratio_increment);
-                    let start_idx = idx.floor() as isize;
-                    for (chan, active) in channel_mask.iter().enumerate() {
-                        if *active {
-                            unsafe {
-                                let point = wave_in.get_unchecked(chan).get_unchecked(
-                                    (start_idx + 2 * interpolator_len as isize) as usize,
-                                );
-                                wave_out.write_sample_unchecked(chan, frame + output_offset, point);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        idx
+        let process = match self.interpolation {
+            PolynomialDegree::Septic => process_frames::<T, 8>,
+            PolynomialDegree::Quintic => process_frames::<T, 6>,
+            PolynomialDegree::Cubic => process_frames::<T, 4>,
+            PolynomialDegree::Linear => process_frames::<T, 2>,
+            PolynomialDegree::Nearest => process_frames::<T, 1>,
+        };
+        process(
+            idx,
+            nbr_frames,
+            channel_mask,
+            t_ratio,
+            t_ratio_increment,
+            wave_in,
+            wave_out,
+            output_offset,
+        )
     }
 
     fn nbr_points(&self) -> usize {
@@ -270,5 +183,80 @@ where
 
     fn init_last_index(&self) -> f64 {
         -(self.interpolation.nbr_points() as f64 / 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use audioadapter::Adapter;
+    use audioadapter_buffers::owned::InterleavedOwned;
+    use test_case::test_matrix;
+
+    /// Interpolation on N points must reproduce any polynomial of a degree below N.
+    #[test_log::test(test_matrix([
+        PolynomialDegree::Septic,
+        PolynomialDegree::Quintic,
+        PolynomialDegree::Cubic,
+        PolynomialDegree::Linear,
+        PolynomialDegree::Nearest
+    ]))]
+    fn reproduces_polynomial(degree: PolynomialDegree) {
+        let points = degree.nbr_points();
+        // 1 + x + x^2 + ... with one term per point, scaled to be different for each channel.
+        let polynomial = |chan: usize, pos: f64| {
+            let x = pos / 20.0 - 1.0;
+            (chan + 1) as f64 * (0..points).map(|n| x.powi(n as i32)).sum::<f64>()
+        };
+        let mut inner = InnerPoly {
+            interpolation: degree,
+            _phantom: PhantomData,
+        };
+        let (offset, nbr_frames, ratio, increment) = (2, 30, 0.7, 0.01);
+        let start_idx = inner.init_last_index();
+        let (mut idx, mut t_ratio) = (start_idx, ratio);
+        let positions: Vec<f64> = (0..nbr_frames)
+            .map(|_| {
+                (idx, t_ratio) = step_index(idx, t_ratio, increment);
+                idx
+            })
+            .collect();
+        // Fill with NaN outside the points around the first and last positions,
+        // to check that the points are centred on the position.
+        let first = positions[0].floor() - ((points - 1) / 2) as f64;
+        let last = positions[nbr_frames - 1].floor() + (points / 2) as f64;
+        let wave_in: Vec<Vec<f64>> = (0..3)
+            .map(|chan| {
+                (0..60)
+                    .map(|n| n as f64 - 2.0 * points as f64)
+                    .map(|pos| {
+                        if pos >= first && pos <= last {
+                            polynomial(chan, pos)
+                        } else {
+                            f64::NAN
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut wave_out = InterleavedOwned::new(99.0, 3, nbr_frames + offset);
+        let last_idx = inner.process(
+            start_idx,
+            nbr_frames,
+            &[true, false, true],
+            ratio,
+            increment,
+            &wave_in,
+            &mut wave_out,
+            offset,
+        );
+        for (frame, pos) in positions.iter().enumerate() {
+            for chan in [0, 2] {
+                let value = wave_out.read_sample(chan, frame + offset).unwrap();
+                approx::assert_abs_diff_eq!(value, polynomial(chan, *pos), epsilon = 1e-10);
+            }
+            assert_eq!(wave_out.read_sample(1, frame + offset), Some(99.0));
+        }
+        assert_eq!(last_idx, idx);
     }
 }
