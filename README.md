@@ -519,7 +519,7 @@ async_resampler.set_resample_ratio_relative(0.95, true)?;
 `ResamplerConstructionError`, add a `_ => ...` arm.
 
 ## Changelog
-- Unreleased
+- v5.2.0
   - Make the `visibility` and `num-integer` dependencies optional. They are only needed by the
     `bench_asyncro` and `fft_resampler` features, but were compiled for every build and gave
     unused dependency warnings.
